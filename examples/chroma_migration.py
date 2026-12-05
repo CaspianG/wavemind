@@ -105,11 +105,8 @@ def build_demo_chroma_collection(
         raise RuntimeError('Install Chroma support with: pip install "wavemind[bench]"') from exc
 
     client = chromadb.PersistentClient(path=str(chroma_path))
-    try:
-        client.delete_collection(collection_name)
-    except Exception:
-        pass
-    collection = client.get_or_create_collection(
+    # Create exclusively: a caller may point the demo at a real Chroma store.
+    collection = client.create_collection(
         collection_name,
         metadata={"hnsw:space": "cosine"},
     )
