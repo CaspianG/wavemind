@@ -20,6 +20,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from benchmarks.encoder_cache import cache_encoder
 from wavemind import HotMemoryCache, MemoryOSWorker, WaveMind, query_with_cache
 from wavemind.encoders import HashingTextEncoder, create_text_encoder
 
@@ -116,7 +117,6 @@ class EvidenceMetrics:
 class CachedTextEncoder:
     def __init__(self, encoder, texts: Iterable[str]):
         self.encoder = encoder
-        self.requires_lexical_evidence = getattr(encoder, "requires_lexical_evidence", False)
         self.vector_dim = int(getattr(encoder, "vector_dim"))
         unique_texts = list(dict.fromkeys(str(text) for text in texts))
         self._cache: dict[str, np.ndarray] = {}
@@ -143,10 +143,10 @@ class CachedTextEncoder:
         return np.stack(vectors).astype(np.float32)
 
 
-def cache_encoder_for_dataset(dataset: EvidenceDataset, encoder) -> CachedTextEncoder:
+def cache_encoder_for_dataset(dataset: EvidenceDataset, encoder):
     texts = [memory.text for memory in dataset.memories]
     texts.extend(query.text for query in dataset.queries)
-    return CachedTextEncoder(encoder, texts)
+    return cache_encoder(encoder, texts, CachedTextEncoder)
 
 
 CORE_MEMORIES = (

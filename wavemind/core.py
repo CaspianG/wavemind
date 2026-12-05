@@ -596,7 +596,7 @@ class WaveMind:
 
     def confidence_policy(self) -> dict[str, Any]:
         encoder_name = type(self.encoder).__name__
-        is_hash = getattr(self.encoder, "requires_lexical_evidence", False)
+        is_hash = encoder_name == "HashingTextEncoder"
         return {
             "enabled": self.confidence_gate,
             "encoder": encoder_name,
@@ -636,7 +636,7 @@ class WaveMind:
         trust = str(metadata.get("trust") or "").strip().lower()
         if trust in {"unverified", "tool_output", "model_generated"} and metadata.get("verified") is not True:
             return None
-        if getattr(self.encoder, "requires_lexical_evidence", False):
+        if type(self.encoder).__name__ == "HashingTextEncoder":
             if (
                 lexical_score < self.hash_lexical_coverage_threshold
                 or vector_score < self.hash_confidence_threshold
