@@ -3,11 +3,32 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from benchmarks.agent_coherence_benchmark import CachedTextEncoder as CoherenceCache
+from benchmarks.long_memory_evidence_benchmark import CachedTextEncoder as EvidenceCache
+from wavemind import HashingTextEncoder, WaveMind
+
 from benchmarks.agent_coherence_benchmark import (
     build_agent_coherence_scenario,
     compute_agent_metrics,
     run_benchmark,
 )
+
+
+@pytest.mark.parametrize("cache", [CoherenceCache, EvidenceCache])
+def test_embedding_cache_preserves_hash_confidence_policy(tmp_path, cache):
+    base = HashingTextEncoder()
+    text = "Repair invoice approved"
+    for name, encoder in (("raw", base), ("cached", cache(base, [text]))):
+        memory = WaveMind(db_path=tmp_path / f"{name}.db", encoder=encoder,
+                          hash_confidence_threshold=1.1)
+        try:
+            memory.remember(text)
+            assert memory.confidence_policy()["mode"] == "lexical_and_vector"
+            assert memory.query(text) == []
+        finally:
+            memory.close()
 
 
 def test_agent_coherence_scenario_contains_dynamic_memory_tasks():

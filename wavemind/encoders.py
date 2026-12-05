@@ -164,6 +164,7 @@ def _l2_normalize(vector: np.ndarray) -> np.ndarray:
 
 @dataclass
 class HashingTextEncoder:
+    requires_lexical_evidence = True
     vector_dim: int = 384
     token_weight: float = 4.0
     char_ngram_weight: float = 0.10

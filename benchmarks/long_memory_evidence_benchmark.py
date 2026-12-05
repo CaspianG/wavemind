@@ -116,6 +116,7 @@ class EvidenceMetrics:
 class CachedTextEncoder:
     def __init__(self, encoder, texts: Iterable[str]):
         self.encoder = encoder
+        self.requires_lexical_evidence = getattr(encoder, "requires_lexical_evidence", False)
         self.vector_dim = int(getattr(encoder, "vector_dim"))
         unique_texts = list(dict.fromkeys(str(text) for text in texts))
         self._cache: dict[str, np.ndarray] = {}
