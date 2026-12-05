@@ -153,6 +153,9 @@ def test_weekly_benchmark_workflow_refreshes_visual_leaderboard():
             assert phase.rindex(f"python benchmarks/{writer}.py") < snapshot
         assert phase.index("python benchmarks/render_leaderboard_status.py", snapshot) > snapshot
     assert '--commit "$GITHUB_SHA"' in workflow
+    assert workflow.index("tests/test_benchmark_artifact_audit.py") < workflow.index(
+        "- name: Import latest Kubernetes production evidence"
+    )
     assert workflow.index("benchmarks/validate_benchmark_artifacts.py") < workflow.index(
         "benchmarks/production_readiness_gate.py"
     )

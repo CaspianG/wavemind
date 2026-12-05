@@ -32,6 +32,54 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install benchmark dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,bench,redis]"
+
+      - name: Validate benchmark renderers
+        run: |
+          pytest -q \
+            tests/test_benchmark_registry.py \
+            tests/test_benchmark_report.py \
+            tests/test_benchmark_leaderboard.py \
+            tests/test_benchmark_charts.py \
+            tests/test_benchmark_dashboard.py \
+            tests/test_leaderboard_status.py \
+            tests/test_agent_impact_leaderboard.py \
+            tests/test_goal4_quality_experiment.py \
+            tests/test_structured_memory_report.py \
+            tests/test_memory_os_intelligence_report.py \
+            tests/test_memory_os_policy_bundle.py \
+            tests/test_memory_os_runtime_soak.py \
+            tests/test_memory_os_remote_worker_soak.py \
+            tests/test_memory_os_admission_artifacts.py \
+            tests/test_memory_os_quality_gate.py \
+            tests/test_cluster_autoscale_report.py \
+            tests/test_cost_efficiency_leaderboard.py \
+            tests/test_benchmark_artifact_audit.py \
+            tests/test_agent_coherence_benchmark.py \
+            tests/test_dynamic_memory_benchmark.py \
+            tests/test_field_memory_dynamics_benchmark.py \
+            tests/test_serverless_observed_telemetry_benchmark.py \
+            tests/test_external_http_cluster_loopback.py \
+            tests/test_http_cluster_load_benchmark.py \
+            tests/test_external_http_active_active_loopback.py \
+            tests/test_local_http_active_active_smoke.py \
+            tests/test_scale_readiness_benchmark.py \
+            tests/test_production_streaming_load_benchmark.py \
+            tests/test_production_readiness_gate.py \
+            tests/test_production_evidence_gate.py \
+            tests/test_production_evidence_preflight.py \
+            tests/test_production_evidence_env.py \
+            tests/test_production_evidence_dispatch.py \
+            tests/test_production_evidence_bundle.py \
+            tests/test_strict_evidence_readiness_report.py
+
       - name: Import latest Kubernetes production evidence
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,15 +170,6 @@ jobs:
           ):
               raise SystemExit("HTTP cluster Kubernetes attestation did not pass")
           PY
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-
-      - name: Install benchmark dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,bench,redis]"
 
       - name: Refresh fast benchmark artifacts
         run: |
@@ -426,45 +465,6 @@ jobs:
             --output docs/data/leaderboard-status.json
           python benchmarks/render_benchmark_dashboard.py \
             --output docs/benchmark-dashboard.html
-
-      - name: Validate benchmark renderers
-        run: |
-          pytest -q \
-            tests/test_benchmark_registry.py \
-            tests/test_benchmark_report.py \
-            tests/test_benchmark_leaderboard.py \
-            tests/test_benchmark_charts.py \
-            tests/test_benchmark_dashboard.py \
-            tests/test_leaderboard_status.py \
-            tests/test_agent_impact_leaderboard.py \
-            tests/test_goal4_quality_experiment.py \
-            tests/test_structured_memory_report.py \
-            tests/test_memory_os_intelligence_report.py \
-            tests/test_memory_os_policy_bundle.py \
-            tests/test_memory_os_runtime_soak.py \
-            tests/test_memory_os_remote_worker_soak.py \
-            tests/test_memory_os_admission_artifacts.py \
-            tests/test_memory_os_quality_gate.py \
-            tests/test_cluster_autoscale_report.py \
-            tests/test_cost_efficiency_leaderboard.py \
-            tests/test_benchmark_artifact_audit.py \
-            tests/test_agent_coherence_benchmark.py \
-            tests/test_dynamic_memory_benchmark.py \
-            tests/test_field_memory_dynamics_benchmark.py \
-            tests/test_serverless_observed_telemetry_benchmark.py \
-            tests/test_external_http_cluster_loopback.py \
-            tests/test_http_cluster_load_benchmark.py \
-            tests/test_external_http_active_active_loopback.py \
-            tests/test_local_http_active_active_smoke.py \
-            tests/test_scale_readiness_benchmark.py \
-            tests/test_production_streaming_load_benchmark.py \
-            tests/test_production_readiness_gate.py \
-            tests/test_production_evidence_gate.py \
-            tests/test_production_evidence_preflight.py \
-            tests/test_production_evidence_env.py \
-            tests/test_production_evidence_dispatch.py \
-            tests/test_production_evidence_bundle.py \
-            tests/test_strict_evidence_readiness_report.py
 
       - name: Report benchmark artifact drift
         run: |
