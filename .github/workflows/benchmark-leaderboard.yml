@@ -32,18 +32,71 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install benchmark dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,bench,redis]"
+
+      - name: Validate benchmark renderers
+        run: |
+          pytest -q \
+            tests/test_benchmark_registry.py \
+            tests/test_benchmark_report.py \
+            tests/test_benchmark_leaderboard.py \
+            tests/test_benchmark_charts.py \
+            tests/test_benchmark_dashboard.py \
+            tests/test_leaderboard_status.py \
+            tests/test_agent_impact_leaderboard.py \
+            tests/test_goal4_quality_experiment.py \
+            tests/test_structured_memory_report.py \
+            tests/test_memory_os_intelligence_report.py \
+            tests/test_memory_os_policy_bundle.py \
+            tests/test_memory_os_runtime_soak.py \
+            tests/test_memory_os_remote_worker_soak.py \
+            tests/test_memory_os_admission_artifacts.py \
+            tests/test_memory_os_quality_gate.py \
+            tests/test_cluster_autoscale_report.py \
+            tests/test_cost_efficiency_leaderboard.py \
+            tests/test_benchmark_artifact_audit.py \
+            tests/test_agent_coherence_benchmark.py \
+            tests/test_dynamic_memory_benchmark.py \
+            tests/test_field_memory_dynamics_benchmark.py \
+            tests/test_serverless_observed_telemetry_benchmark.py \
+            tests/test_external_http_cluster_loopback.py \
+            tests/test_http_cluster_load_benchmark.py \
+            tests/test_external_http_active_active_loopback.py \
+            tests/test_local_http_active_active_smoke.py \
+            tests/test_scale_readiness_benchmark.py \
+            tests/test_production_streaming_load_benchmark.py \
+            tests/test_production_readiness_gate.py \
+            tests/test_production_evidence_gate.py \
+            tests/test_production_evidence_preflight.py \
+            tests/test_production_evidence_env.py \
+            tests/test_production_evidence_dispatch.py \
+            tests/test_production_evidence_bundle.py \
+            tests/test_strict_evidence_readiness_report.py
+
       - name: Import latest Kubernetes production evidence
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           evidence_run_id="$(gh run list \
             --workflow kubernetes-operator-smoke.yml \
-            --branch main \
+            --branch "$GITHUB_REF_NAME" \
+            --commit "$GITHUB_SHA" \
             --status success \
-            --limit 1 \
-            --json databaseId \
-            --jq '.[0].databaseId')"
-          test -n "$evidence_run_id"
+            --limit 20 \
+            --json databaseId,event \
+            --jq 'map(select(.event == "schedule" or .event == "push" or .event == "workflow_dispatch")) | .[0].databaseId // empty')"
+          if [[ -z "$evidence_run_id" ]]; then
+            echo "::error::Run kubernetes-operator-smoke on $GITHUB_REF_NAME at $GITHUB_SHA first."
+            exit 1
+          fi
+          export EVIDENCE_RUN_ID="$evidence_run_id"
           mkdir -p .benchmark-k8s-evidence
           gh run download "$evidence_run_id" \
             --name kubernetes-operator-smoke \
@@ -62,6 +115,7 @@ jobs:
             benchmarks/http_cluster_load_results.json
           python - <<'PY'
           import json
+          import os
           from datetime import datetime, timezone
           from pathlib import Path
 
@@ -87,8 +141,9 @@ jobs:
                   raise SystemExit(f"{filename}: unexpected schema")
               if payload.get("status") != "pass":
                   raise SystemExit(f"{filename}: evidence did not pass")
-              if not payload.get("source_ref") or not payload.get("workflow_run_id"):
-                  raise SystemExit(f"{filename}: missing GitHub provenance")
+              if (payload.get("source_ref") != os.environ["GITHUB_SHA"]
+                  or str(payload.get("workflow_run_id")) != os.environ["EVIDENCE_RUN_ID"]):
+                  raise SystemExit(f"{filename}: wrong source commit or workflow run")
               if age_days < 0 or age_days > 8:
                   raise SystemExit(f"{filename}: stale evidence ({age_days:.2f} days)")
 
@@ -101,6 +156,9 @@ jobs:
           network_sha256 = canonical_payload_sha256(network)
           if cluster.get("schema") != "wavemind.external_http_cluster.v2":
               raise SystemExit("http_cluster_load_results.json: unexpected schema")
+          if (scenario.get("source_ref") != network["source_ref"]
+              or str(scenario.get("workflow_run_id")) != str(network["workflow_run_id"])):
+              raise SystemExit("HTTP cluster evidence differs from the selected network run")
           if scenario.get("source_ref") != attestation.get("source_ref"):
               raise SystemExit("HTTP cluster source_ref differs from its attestation")
           if scenario.get("workflow_run_id") != attestation.get("workflow_run_id"):
@@ -113,17 +171,10 @@ jobs:
               raise SystemExit("HTTP cluster Kubernetes attestation did not pass")
           PY
 
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-
-      - name: Install benchmark dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,bench,redis]"
-
       - name: Refresh fast benchmark artifacts
         run: |
+          # The derived reports and their matrix share one generation timestamp.
+          export WAVEMIND_BENCHMARK_GENERATED_AT="$(date -u +%FT%TZ)"
           python benchmarks/agent_coherence_benchmark.py \
             --engines wavemind wavemind-memory-os static chroma \
             --memories 500 \
@@ -223,12 +274,6 @@ jobs:
           if result["target_recall_at_k"] < 0.95 or result["p99_latency_ms"] > 100 or result["slo_status"] != "pass":
               raise SystemExit(f"sharded Qdrant smoke SLO failed: {result}")
           PY
-          python benchmarks/benchmark_registry.py \
-            --output benchmarks/benchmark_matrix_results.json
-          python benchmarks/render_benchmark_report.py
-          python benchmarks/render_benchmark_leaderboard.py
-          python benchmarks/render_benchmark_charts.py \
-            --output docs/assets/benchmark-summary.svg
           python benchmarks/agent_impact_leaderboard.py \
             --output benchmarks/agent_impact_results.json \
             --markdown-output benchmarks/AGENT_IMPACT.md
@@ -244,6 +289,12 @@ jobs:
           python benchmarks/cost_efficiency_leaderboard.py \
             --output benchmarks/cost_efficiency_results.json \
             --markdown-output benchmarks/COST_EFFICIENCY.md
+          python benchmarks/benchmark_registry.py \
+            --output benchmarks/benchmark_matrix_results.json
+          python benchmarks/render_benchmark_report.py
+          python benchmarks/render_benchmark_leaderboard.py
+          python benchmarks/render_benchmark_charts.py \
+            --output docs/assets/benchmark-summary.svg
           python benchmarks/render_leaderboard_status.py \
             --output docs/data/leaderboard-status.json
           python benchmarks/validate_benchmark_artifacts.py \
@@ -382,12 +433,6 @@ jobs:
             --markdown-output benchmarks/MEMORY_OS_POLICY_BUNDLE.md \
             --fail-on-action-required \
             --json
-          python benchmarks/benchmark_registry.py \
-            --output benchmarks/benchmark_matrix_results.json
-          python benchmarks/render_benchmark_report.py
-          python benchmarks/render_benchmark_leaderboard.py
-          python benchmarks/render_benchmark_charts.py \
-            --output docs/assets/benchmark-summary.svg
           python benchmarks/agent_impact_leaderboard.py \
             --output benchmarks/agent_impact_results.json \
             --markdown-output benchmarks/AGENT_IMPACT.md
@@ -403,6 +448,12 @@ jobs:
           python benchmarks/cost_efficiency_leaderboard.py \
             --output benchmarks/cost_efficiency_results.json \
             --markdown-output benchmarks/COST_EFFICIENCY.md
+          python benchmarks/benchmark_registry.py \
+            --output benchmarks/benchmark_matrix_results.json
+          python benchmarks/render_benchmark_report.py
+          python benchmarks/render_benchmark_leaderboard.py
+          python benchmarks/render_benchmark_charts.py \
+            --output docs/assets/benchmark-summary.svg
           python benchmarks/render_leaderboard_status.py \
             --output docs/data/leaderboard-status.json
           python benchmarks/validate_benchmark_artifacts.py \
@@ -414,45 +465,6 @@ jobs:
             --output docs/data/leaderboard-status.json
           python benchmarks/render_benchmark_dashboard.py \
             --output docs/benchmark-dashboard.html
-
-      - name: Validate benchmark renderers
-        run: |
-          pytest -q \
-            tests/test_benchmark_registry.py \
-            tests/test_benchmark_report.py \
-            tests/test_benchmark_leaderboard.py \
-            tests/test_benchmark_charts.py \
-            tests/test_benchmark_dashboard.py \
-            tests/test_leaderboard_status.py \
-            tests/test_agent_impact_leaderboard.py \
-            tests/test_goal4_quality_experiment.py \
-            tests/test_structured_memory_report.py \
-            tests/test_memory_os_intelligence_report.py \
-            tests/test_memory_os_policy_bundle.py \
-            tests/test_memory_os_runtime_soak.py \
-            tests/test_memory_os_remote_worker_soak.py \
-            tests/test_memory_os_admission_artifacts.py \
-            tests/test_memory_os_quality_gate.py \
-            tests/test_cluster_autoscale_report.py \
-            tests/test_cost_efficiency_leaderboard.py \
-            tests/test_benchmark_artifact_audit.py \
-            tests/test_agent_coherence_benchmark.py \
-            tests/test_dynamic_memory_benchmark.py \
-            tests/test_field_memory_dynamics_benchmark.py \
-            tests/test_serverless_observed_telemetry_benchmark.py \
-            tests/test_external_http_cluster_loopback.py \
-            tests/test_http_cluster_load_benchmark.py \
-            tests/test_external_http_active_active_loopback.py \
-            tests/test_local_http_active_active_smoke.py \
-            tests/test_scale_readiness_benchmark.py \
-            tests/test_production_streaming_load_benchmark.py \
-            tests/test_production_readiness_gate.py \
-            tests/test_production_evidence_gate.py \
-            tests/test_production_evidence_preflight.py \
-            tests/test_production_evidence_env.py \
-            tests/test_production_evidence_dispatch.py \
-            tests/test_production_evidence_bundle.py \
-            tests/test_strict_evidence_readiness_report.py
 
       - name: Report benchmark artifact drift
         run: |

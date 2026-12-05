@@ -142,6 +142,20 @@ def test_weekly_benchmark_workflow_refreshes_visual_leaderboard():
     )
     assert workflow.count("benchmarks/benchmark_registry.py") == 2
     assert workflow.count("benchmarks/validate_benchmark_artifacts.py") == 2
+    audits = workflow.split("python benchmarks/validate_benchmark_artifacts.py")
+    for phase in audits[:2]:
+        snapshot = phase.rindex("python benchmarks/benchmark_registry.py")
+        for writer in (
+            "agent_impact_leaderboard", "structured_memory_report",
+            "memory_os_intelligence_report", "cluster_autoscale_report",
+            "cost_efficiency_leaderboard",
+        ):
+            assert phase.rindex(f"python benchmarks/{writer}.py") < snapshot
+        assert phase.index("python benchmarks/render_leaderboard_status.py", snapshot) > snapshot
+    assert '--commit "$GITHUB_SHA"' in workflow
+    assert workflow.index("tests/test_benchmark_artifact_audit.py") < workflow.index(
+        "- name: Import latest Kubernetes production evidence"
+    )
     assert workflow.index("benchmarks/validate_benchmark_artifacts.py") < workflow.index(
         "benchmarks/production_readiness_gate.py"
     )
