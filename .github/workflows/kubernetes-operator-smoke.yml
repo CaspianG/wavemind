@@ -102,13 +102,15 @@ jobs:
           docker pull postgres:16-alpine
           docker pull qdrant/qdrant:v1.18.2
           docker pull redis:7-alpine
-          kind load docker-image \
+          # A multi-platform index may reference blobs absent from the runner's image store.
+          archive="$RUNNER_TEMP/wavemind-kind-images.tar"
+          docker image save --platform linux/amd64 --output "$archive" \
             wavemind:ci \
             wavemind:ci-upgrade \
             postgres:16-alpine \
             qdrant/qdrant:v1.18.2 \
-            redis:7-alpine \
-            --name "$CLUSTER_NAME"
+            redis:7-alpine
+          kind load image-archive "$archive" --name "$CLUSTER_NAME"
 
       - name: Install redundant WaveMind operator
         run: |

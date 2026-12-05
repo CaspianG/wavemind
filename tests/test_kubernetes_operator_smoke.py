@@ -101,6 +101,9 @@ def test_kubernetes_operator_smoke_workflow_runs_real_kind_failure_drill():
     assert "--operator-interval-seconds 5" in workflow
     assert "--lease-duration-seconds 15" in workflow
     assert "docker tag wavemind:ci wavemind:ci-upgrade" in workflow
+    assert "docker image save --platform linux/amd64" in workflow
+    assert 'kind load image-archive "$archive" --name "$CLUSTER_NAME"' in workflow
+    assert "kind load docker-image" not in workflow
     assert "--upgrade-image wavemind:ci-upgrade" in workflow
     assert "kubernetes_operator_smoke.py" in workflow
     assert "kubernetes_operator_smoke_ci_results.json" in workflow
