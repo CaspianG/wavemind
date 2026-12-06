@@ -62,6 +62,7 @@ REQUIRED_CASES = {
         _case("maintenance", "retry_real_queued_outcome_and_await_inflight_shutdown"),
     ],
     "F08": [
+        _case("model_handoff", "model_replacement_uses_live_authority_and_independent_evidence"),
         _case(
             "private_runtime",
             "private_reported_candidate_retains_identity_and_evidence",
@@ -127,7 +128,7 @@ GATE_MODULES = {
     "F05": "sources source_citations context http mcp_cli",
     "F06": "store_access sources reconcile context experience_bridge portability http mcp_cli source_citations ui_scenarios",
     "F07": "sources reconcile context experience_bridge maintenance source_citations ui_scenarios",
-    "F08": "context experience_bridge private_runtime maintenance source_citations ui_scenarios",
+    "F08": "context experience_bridge private_runtime maintenance source_citations ui_scenarios model_handoff",
     "F09": "sources reconcile experience_bridge portability ui_scenarios",
     "F10": "portability mcp_cli credential_file",
     "F11": "sources http mcp_cli ui_scenarios credential_file",

@@ -46,11 +46,16 @@ Live source ACLs cannot expand an immutable credential cap.
 
 ### Continue a task
 
+For model replacement, see the [handoff walkthrough and measured limits](model-succession.md).
+
 | Step | MCP tool | HTTP equivalent after `/brain/api/{brain_id}` |
 |---|---|---|
 | Get authorized current context | `build_context` | `POST /context` |
 | Inspect a source citation | `read_citation` | `GET /citations/{citation_id}` |
 | Recheck a stored packet | `validate_packet` | `POST /context/validate` |
+| Reference a verified procedure | `prepare_handoff` | `POST /handoff/prepare` |
+| Rebuild evidence as the replacement | `resume_handoff` | `POST /handoff/resume` |
+| Bind an action to the resumed procedure | `begin_handoff_action` | `POST /handoff/actions` |
 | Register the actual context before an action | `begin_action` | `POST /actions` |
 | Report an outcome against that receipt | `record_outcome` | `POST /outcomes` |
 | Inspect readable outcomes and eligibility | `review_experience` | `GET /experience` |

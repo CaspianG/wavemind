@@ -2,6 +2,8 @@
 
 [Personal setup](personal.md) · [Agent contract](agent-contract.md) · [Limits](limitations.md)
 
+[Replace a model without losing verified procedures / Смена модели без потери проверенного опыта](model-succession.md)
+
 ## English
 
 A client project often outlives one chat or one assistant. Brain can retain the

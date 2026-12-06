@@ -93,6 +93,28 @@ class Packet(Strict):
     packet_id: Text
 
 
+class PrepareHandoff(Packet):
+    procedure_id: Text
+
+
+class HandoffReference(Strict):
+    schema_id: Literal["wavemind.procedure_reference.v1"] = Field(alias="schema")
+    brain_id: Text
+    project_id: Text | None
+    procedure_id: Text
+    anchor_outcome_id: Text
+
+
+class ResumeHandoff(Strict):
+    reference: HandoffReference
+    question: Annotated[str, Field(min_length=1, max_length=8192)]
+    max_bytes: Annotated[int, Field(ge=512, le=262144)] = 16384
+
+
+class BeginHandoff(PrepareHandoff):
+    run_id: Text
+
+
 class Action(Packet):
     run_id: Text
     action: Annotated[str, Field(min_length=1, max_length=8192)]
@@ -181,6 +203,9 @@ OPERATIONS = {
     "review_memory": Empty,
     "build_context": ContextRequest,
     "validate_packet": Packet,
+    "prepare_handoff": PrepareHandoff,
+    "resume_handoff": ResumeHandoff,
+    "begin_handoff_action": BeginHandoff,
     "begin_action": Action,
     "record_outcome": Outcome,
     "verify_outcome": Verify,
@@ -199,7 +224,7 @@ OPERATIONS = {
 
 def validated(model, data):
     try:
-        return model.model_validate(data).model_dump()
+        return model.model_validate(data).model_dump(by_alias=True)
     except (ValidationError, ValueError, TypeError):
         raise BrainError("invalid_input", "Invalid request fields.") from None
 
@@ -361,6 +386,9 @@ ROUTES = [
     ("POST", "/{brain_id}/dependencies/recheck", "recheck_dependencies"),
     ("POST", "/{brain_id}/context", "build_context"),
     ("POST", "/{brain_id}/context/validate", "validate_packet"),
+    ("POST", "/{brain_id}/handoff/prepare", "prepare_handoff"),
+    ("POST", "/{brain_id}/handoff/resume", "resume_handoff"),
+    ("POST", "/{brain_id}/handoff/actions", "begin_handoff_action"),
     ("GET", "/{brain_id}/citations/{citation_id}", "read_citation"),
     ("POST", "/{brain_id}/actions", "begin_action"),
     ("POST", "/{brain_id}/outcomes", "record_outcome"),

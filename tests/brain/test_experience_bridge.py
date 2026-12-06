@@ -233,6 +233,14 @@ def test_corrected_basis_learns_after_three_new_runs_and_keeps_lineage(
 ):
     s, owner, agent, brain, old_receipt, original_citation = action_fixture
     independent_runs(s, owner, agent, brain, prefix="before-correction")
+    query = dict(brain_id=brain, question="orchard")
+    original_packet = s.build_context(principal=agent, **query)
+    original_ref = s.prepare_handoff(
+        principal=agent,
+        brain_id=brain,
+        packet_id=original_packet["id"],
+        procedure_id=original_packet["experiences"][0]["id"],
+    )
     assert s.review_experience(principal=owner, brain_id=brain)["procedures"][0][
         "eligible"
     ]
@@ -290,6 +298,8 @@ def test_corrected_basis_learns_after_three_new_runs_and_keeps_lineage(
         for p in s.review_experience(principal=owner, brain_id=brain)["procedures"]
     )
     independent_runs(s, owner, agent, brain, prefix="after-correction")
+    with pytest.raises(BrainError):
+        s.resume_handoff(principal=owner, **query, reference=original_ref)
     assert any(
         p["eligible"]
         for p in s.review_experience(principal=owner, brain_id=brain)["procedures"]

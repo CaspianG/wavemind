@@ -552,12 +552,29 @@ class ExperienceBridge:
             )
 
     def _procedures(
-        self, conn, principal, brain_id, *, moment, project_id=None, all_projects=False
+        self,
+        conn,
+        principal,
+        brain_id,
+        *,
+        moment,
+        project_id=None,
+        all_projects=False,
+        anchor_outcome_id=None,
     ):
         require_access(conn, principal, brain_id, "read")
+        # A successor knows one supporting outcome. Its primary-key lookup
+        # selects candidate namespaces, never substitutes for live lineage checks.
+        where = "brain_id=? AND experience_id!=''"
+        params = [brain_id]
+        if anchor_outcome_id is not None:
+            where += " AND outcome_id=?"
+            params.append(anchor_outcome_id)
         groups = conn.execute(
-            "SELECT namespace,experience_id,MIN(created_at) created_at FROM brain_experience_links WHERE brain_id=? AND experience_id!='' GROUP BY namespace,experience_id ORDER BY created_at,experience_id LIMIT ?",
-            (brain_id, MAX_PRIVATE_RECORDS + 1),
+            "SELECT namespace,experience_id,MIN(created_at) created_at,MIN(outcome_id) anchor "
+            f"FROM brain_experience_links WHERE {where} "
+            "GROUP BY namespace,experience_id ORDER BY created_at,experience_id LIMIT ?",
+            (*params, MAX_PRIVATE_RECORDS + 1),
         ).fetchall()
         if len(groups) > MAX_PRIVATE_RECORDS:
             raise BrainError(
@@ -633,6 +650,7 @@ class ExperienceBridge:
                     "_transitions": bounds,
                     "_namespace": group["namespace"],
                     "_created_at": group["created_at"],
+                    "_anchor": group["anchor"],
                     "_runtime_id": record.id,
                     "_citations": sorted(evidence),
                 }
@@ -641,13 +659,26 @@ class ExperienceBridge:
         return result
 
     def eligible_experiences(
-        self, conn, principal, brain_id, question, moment, *, project_id=None
+        self,
+        conn,
+        principal,
+        brain_id,
+        question,
+        moment,
+        *,
+        project_id=None,
+        anchor_outcome_id=None,
     ):
         if context_pending(conn, brain_id=brain_id):
             return []
         result = []
         for item in self._procedures(
-            conn, principal, brain_id, moment=moment, project_id=project_id
+            conn,
+            principal,
+            brain_id,
+            moment=moment,
+            project_id=project_id,
+            anchor_outcome_id=anchor_outcome_id,
         ):
             if item["status"] != "active" or (
                 not item["eligible"]
@@ -663,6 +694,7 @@ class ExperienceBridge:
                     "project_id": item["project_id"],
                     "content": item["content"],
                     "verification": "verified_procedure",
+                    "anchor_outcome_id": item["_anchor"],
                     "citation_ids": item["_citations"],
                     "origins": sorted(item["_origins"]),
                     "transitions": sorted(item["_transitions"]),
