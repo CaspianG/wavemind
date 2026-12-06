@@ -36,7 +36,19 @@ def local_path(value):
 def _parser():
     parser = argparse.ArgumentParser(prog="wavemind brain", description=NOTICE)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "serve", "mcp", "backup", "restore", "export", "doctor"):
+    for name in (
+        "init",
+        "serve",
+        "mcp",
+        "backup",
+        "restore",
+        "export",
+        "doctor",
+        "handoff-find",
+        "handoff-prepare",
+        "handoff-resume",
+        "handoff-begin",
+    ):
         command = commands.add_parser(name)
         command.add_argument("--state-dir", type=Path, required=True)
         if name == "init":
@@ -47,6 +59,20 @@ def _parser():
                 type=Path,
                 help="Selected local credential file; otherwise WAVEMIND_BRAIN_TOKEN or a terminal prompt.",
             )
+        if name.startswith("handoff-"):
+            command.add_argument("--brain-id", required=True)
+            if name in ("handoff-find", "handoff-resume"):
+                if name == "handoff-resume":
+                    command.add_argument("--reference-file", type=Path, required=True)
+                else:
+                    command.add_argument("--project-id")
+                command.add_argument("--question", required=True)
+                command.add_argument("--max-bytes", type=int, default=16384)
+            else:
+                command.add_argument("--packet-id", required=True)
+                command.add_argument("--procedure-id", required=True)
+            if name == "handoff-begin":
+                command.add_argument("--run-id", required=True)
         if name in ("backup", "export"):
             command.add_argument("--brain-id", required=True)
             command.add_argument("--destination", type=Path, required=True)
@@ -137,7 +163,62 @@ def main(argv=None):
 
             build_brain_mcp_server(service, auth, token).run(transport="stdio")
             return 0
-        if args.command == "backup":
+        if args.command == "handoff-find":
+            from .handoff import reference_for
+
+            if not 512 <= args.max_bytes <= 262144:
+                raise BrainError("invalid_input", "Invalid handoff context budget.")
+            packet = service.build_context(
+                principal=principal,
+                brain_id=args.brain_id,
+                project_id=args.project_id,
+                question=args.question,
+                max_bytes=args.max_bytes,
+            )
+            matches = []
+            for item in packet["experiences"]:
+                try:
+                    reference = reference_for(packet, item["id"])
+                except BrainError as error:
+                    if error.code == "not_found":
+                        continue
+                    raise
+                matches.append(dict(content=item["content"], reference=reference))
+            result = dict(
+                schema="wavemind.procedure_discovery.v1",
+                matches=matches,
+                coverage=packet["coverage"],
+                warnings=packet["warnings"],
+                unknowns=packet["unknowns"],
+            )
+        elif args.command in ("handoff-prepare", "handoff-begin"):
+            fields = dict(
+                principal=principal,
+                brain_id=args.brain_id,
+                packet_id=args.packet_id,
+                procedure_id=args.procedure_id,
+            )
+            result = (
+                service.prepare_handoff(**fields)
+                if args.command == "handoff-prepare"
+                else service.begin_handoff_action(**fields, run_id=args.run_id)
+            )
+        elif args.command == "handoff-resume":
+            path = local_path(args.reference_file)
+            if not path.is_file():
+                raise BrainError("invalid_path", "Select a local reference file.")
+            with path.open("rb") as source:
+                raw = source.read(4097)
+            if len(raw) > 4096:
+                raise BrainError("invalid_input", "Handoff reference too large.")
+            result = service.resume_handoff(
+                principal=principal,
+                brain_id=args.brain_id,
+                reference=json.loads(raw),
+                question=args.question,
+                max_bytes=args.max_bytes,
+            )
+        elif args.command == "backup":
             result = service.backup_brain(
                 principal=principal,
                 brain_id=args.brain_id,

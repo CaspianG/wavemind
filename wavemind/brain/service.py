@@ -203,6 +203,34 @@ class BrainService:
             principal=principal, brain_id=brain_id, packet_id=packet_id
         )
 
+    def prepare_handoff(self, *, principal, brain_id, packet_id, procedure_id):
+        from .handoff import reference_for
+
+        packet = self.validate_packet(
+            principal=principal, brain_id=brain_id, packet_id=packet_id
+        )
+        return reference_for(packet, procedure_id)
+
+    def resume_handoff(
+        self, *, principal, brain_id, reference, question, max_bytes=16384
+    ):
+        from .handoff import resume
+
+        return resume(self, principal, brain_id, reference, question, max_bytes)
+
+    def begin_handoff_action(
+        self, *, principal, brain_id, packet_id, procedure_id, run_id
+    ):
+        bounded_text(procedure_id, maximum=128)
+        return self.context.begin_action(
+            principal=principal,
+            brain_id=brain_id,
+            packet_id=packet_id,
+            run_id=run_id,
+            action="Apply verified procedure " + procedure_id,
+            procedure_id=procedure_id,
+        )
+
     def begin_action(
         self,
         *,

@@ -228,6 +228,8 @@ class BrainStore:
                     raise BrainError(
                         "unsupported_schema", "Unsupported Brain schema version."
                     )
+                conn.execute("CREATE INDEX IF NOT EXISTS brain_links_namespace "
+                             "ON brain_experience_links(brain_id,namespace,outcome_id)")
         except BaseException:
             self.close()
             raise

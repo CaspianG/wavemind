@@ -403,6 +403,7 @@ class Context:
         moment: float | None = None,
         project_id: str | None = None,
         max_bytes: int = 16384,
+        anchor_outcome_id: str | None = None,
     ) -> dict:
         with self.store.transaction(write=True) as conn:
             require_access(conn, principal, brain_id, "read")
@@ -445,6 +446,11 @@ class Context:
                             question,
                             moment,
                             project_id=project_id,
+                            **(
+                                {"anchor_outcome_id": anchor_outcome_id}
+                                if anchor_outcome_id is not None
+                                else {}
+                            ),
                         ):
                             origins = {tuple(o) for o in item["origins"]}
                             require_access(
@@ -547,6 +553,8 @@ class Context:
                 expires_at=expiry,
                 digest="",
             )
+            if anchor_outcome_id is not None:
+                packet["handoff_anchor"] = anchor_outcome_id
             if pending:
                 packet["warnings"].append("context_pending_no_action")
             # Only an independently authorized owner-management view may reveal
@@ -556,7 +564,10 @@ class Context:
             except BrainError:
                 pass
             else:
-                if conn.execute("SELECT 1 FROM sources WHERE brain_id=? AND status='quarantined' LIMIT 1", (brain_id,)).fetchone():
+                if conn.execute(
+                    "SELECT 1 FROM sources WHERE brain_id=? AND status='quarantined' LIMIT 1",
+                    (brain_id,),
+                ).fetchone():
                     packet["warnings"].append("restored_sources_quarantined")
             _assemble(packet, groups)
             while packet["cost"]["bytes"] > max_bytes and groups:
@@ -644,18 +655,28 @@ class Context:
         packet_id: str,
         run_id: str,
         action: str,
+        procedure_id: str | None = None,
     ) -> dict:
         with self.store.transaction(write=True) as conn:
             require_access(conn, principal, brain_id, "record_outcome")
             packet = validate_persisted_packet(
                 conn, principal=principal, brain_id=brain_id, packet_id=packet_id
             )
+            if procedure_id is not None:
+                from .handoff import select_procedure
+
+                item, _ = select_procedure(packet, procedure_id)
+                if packet.get("handoff_anchor") != item.get(
+                    "anchor_outcome_id"
+                ) or not packet.get("handoff_anchor"):
+                    raise _not_found()
             _text(run_id, maximum=256)
             _text(action, maximum=4096)
             existing = conn.execute(
                 """SELECT payload_json FROM receipts WHERE brain_id=? AND packet_id=?
-                AND json_extract(payload_json,'$.run_id')=? AND json_extract(payload_json,'$.action')=?""",
-                (brain_id, packet_id, run_id, action),
+                AND json_extract(payload_json,'$.run_id')=? AND json_extract(payload_json,'$.action')=?
+                AND json_extract(payload_json,'$.procedure_id') IS ?""",
+                (brain_id, packet_id, run_id, action, procedure_id),
             ).fetchone()
             if existing:
                 return json.loads(existing[0])
@@ -668,6 +689,8 @@ class Context:
                 action=action,
                 status="pending_outcome",
             )
+            if procedure_id is not None:
+                receipt["procedure_id"] = procedure_id
             conn.execute(
                 "INSERT INTO receipts(brain_id,id,packet_id,principal_id,packet_digest,created_at,payload_json) VALUES (?,?,?,?,?,?,?)",
                 (

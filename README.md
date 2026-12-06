@@ -19,6 +19,7 @@ actions. Its usefulness to real people has not yet been measured.
 
 [Start the preview](#quick-start) · [Personal guide / Личная память](docs/brain/personal.md)
 · [Company guide / Для команды](docs/brain/teams.md) · [Agent contract](docs/brain/agent-contract.md)
+· [Replace a model without losing verified procedures](docs/brain/model-succession.md)
 · [Limits and evidence](docs/brain/limitations.md)
 
 ![Actual D1 owner interface showing a corrected project budget and an open question.](docs/assets/brain/personal-context.png)

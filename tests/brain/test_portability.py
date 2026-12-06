@@ -371,6 +371,14 @@ def test_verified_private_roundtrip_preserves_history_and_scope(
     verified_runs(service, owner, brain_id)
     before = service.review_experience(principal=owner, brain_id=brain_id)
     assert before["procedures"][0]["eligible"] is True
+    query = dict(principal=owner, brain_id=brain_id, question="orchard")
+    old = service.build_context(**query)
+    ref = service.prepare_handoff(
+        principal=owner,
+        brain_id=brain_id,
+        packet_id=old["id"],
+        procedure_id=old["experiences"][0]["id"],
+    )
     other_owner = Principal("other")
     other = service.create_brain(principal=other_owner, title="Other")["id"]
     other_source = import_text(
@@ -436,6 +444,10 @@ def test_verified_private_roundtrip_preserves_history_and_scope(
                     "SELECT * FROM packets WHERE brain_id=? ORDER BY id", (brain_id,)
                 )
             ]
+        assert (
+            restored.resume_handoff(**query, reference=ref)["procedure"]["id"]
+            == ref["procedure_id"]
+        )
     finally:
         restored.close()
 
