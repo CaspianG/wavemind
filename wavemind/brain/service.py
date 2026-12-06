@@ -138,6 +138,29 @@ class BrainService:
             verifier_id=verifier_id, source=source, callback=callback
         )
 
+    def configure_signed_outcomes(self, policy):
+        """Trusted local configuration; never accept trust roots from a request."""
+        self.experience.configure_signed_outcomes(policy)
+
+    def verify_signed_outcome(
+        self,
+        *,
+        principal,
+        brain_id,
+        outcome_id,
+        evidence_citation_ids,
+        envelope,
+        signature,
+    ):
+        return self.experience.verify_signed_outcome(
+            principal=principal,
+            brain_id=brain_id,
+            outcome_id=outcome_id,
+            evidence_citation_ids=evidence_citation_ids,
+            envelope=envelope,
+            signature=signature,
+        )
+
     def verify_outcome_with(
         self,
         *,
