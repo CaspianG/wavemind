@@ -4,6 +4,9 @@
 
 [Replace a model without losing verified procedures / Смена модели без потери проверенного опыта](model-succession.md)
 
+[Measure whether verified experience helps on the next task](effect-evaluation.md)
+· [Реестр требований и границы доказательств](effect-program/ledger.md)
+
 ## English
 
 A client project often outlives one chat or one assistant. Brain can retain the

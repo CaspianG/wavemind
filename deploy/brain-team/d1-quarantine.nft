@@ -1,0 +1,12 @@
+# Dedicated staging host only. Additive IPv4/IPv6 rules; no flush, NAT or allow rule.
+table inet wavemind_d3_quarantine {
+    chain inbound {
+        type filter hook input priority -10;
+        iifname != "lo" tcp dport { 80, 8000 } reject with tcp reset
+    }
+
+    chain forwarded {
+        type filter hook forward priority -10;
+        tcp dport { 80, 8000 } reject with tcp reset
+    }
+}
