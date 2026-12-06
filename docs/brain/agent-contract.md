@@ -46,6 +46,8 @@ Live source ACLs cannot expand an immutable credential cap.
 
 ### Continue a task
 
+For model replacement, see the [handoff walkthrough and measured limits](model-succession.md).
+
 | Step | MCP tool | HTTP equivalent after `/brain/api/{brain_id}` |
 |---|---|---|
 | Get authorized current context | `build_context` | `POST /context` |
