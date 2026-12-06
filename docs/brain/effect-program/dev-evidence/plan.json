@@ -1,0 +1,62 @@
+{
+  "schema": "wavemind.effect.plan.v1",
+  "profile": "dev",
+  "tasks": 200,
+  "repeats": 1,
+  "models": [
+    "qwen3:0.6b"
+  ],
+  "arms": [
+    "none",
+    "rag",
+    "wavemind"
+  ],
+  "input_tokens": 2400,
+  "output_tokens": 48,
+  "reader_input_tokens": 1440000,
+  "reader_output_tokens": 28800,
+  "task_executions": 600,
+  "model_digest": "7df6b6e09427a769808717c0a93cadc4ae99ed4eb8bf5ca557c90846becea435",
+  "executable": true,
+  "local_port": 18947,
+  "wall_minutes": 30,
+  "maximum_calls": 600,
+  "retries": 0,
+  "provider_spend_limit_usd": 0,
+  "total_cost_usd": null,
+  "excluded_costs": [
+    "memory ingest/recall/maintenance",
+    "additional agent or judge calls",
+    "hosting, storage, energy and staff",
+    "retries (disabled in dev)"
+  ],
+  "source_manifest": {
+    "effect_eval.py": "3b5942a34a655be8e88729cffb63534dba932c62ed0e6131d8fe4d352ffb9d2b",
+    "effect_pilot_tasks.py": "533544883fbc01ae43f1ec57bddcf66aece8309ce946bbf16acc98674a677019",
+    "evaluation_statistics.py": "113f2aa1562875661396951e7d8e864816ed072d08398b364b7a6942699f8118",
+    "brain/__init__.py": "2fb554dddedd8c600bb44baa31421570d8e7fd22a9a1cc1a655f218fc2f13c5c",
+    "brain/access.py": "8e3b734f52bc3f26fc0a427e68bbfbe1741994b640f5e07163c00a1e02eec029",
+    "brain/attestations.py": "819ea16e33ed912ed04ae0a8d81f879cfc0ae5919d045b17a195338e5a2e156a",
+    "brain/auth.py": "3f57cd6d2760259d87bd03dfe486ad58b1054c463319419491caccaa42ff22c2",
+    "brain/cli.py": "1b653cd5d3226cca2a65a8208f2f43ac1f8e0a915232e0d19dd5f0cb934b0f17",
+    "brain/context.py": "9f6103763aa715669b01d3e917d0b7bb67f1df9612ebbe5c89b3c22570fe0972",
+    "brain/credential_file.py": "cb56053dbdb866fbc52a713e7ecb916ab85d58437364b5c56f966716ee850cb5",
+    "brain/experience_bridge.py": "d5405459940d539c351cbf27000a8ebde4895d8fb9ef602da676b577ce295843",
+    "brain/experience_records.py": "32baa5b901edeb8614d92a103d2f7ab68c089788988da66b47ca4d5520d38dec",
+    "brain/experience_runtime_bridge.py": "42b215ac48c90b44b45f0c94440e5c882faadee6de21cd3194ccbe21f109d150",
+    "brain/handoff.py": "5017c6320187e6e018919ffac90ccf308799db3e004c5d837b876198017e388a",
+    "brain/http.py": "fde7bacacc12919434a2b9a1bbbfd27f4f23fcdb5c4262cc068d70b516a0c2b8",
+    "brain/maintenance.py": "03cc7ce14a8bf0c2ac878593a0c23e02f65185b0d249d44c5a43018891c168cc",
+    "brain/mcp.py": "a8dd230f397702c4b743fb7248824d5f4ec98b6ac22ae0dc1ca88369bfe7ef06",
+    "brain/models.py": "c8fa5be265409ae53b0174d80091ffa35931df8bb2dcbbadcb3f00e1702a0327",
+    "brain/parsing.py": "faccb7bc00513529eca8279c26ca3c7bc6002724499f7f8859da23dd25ac3744",
+    "brain/portability.py": "e8bdf5bccd7501e7ca848c52446a2a0e18ef8b980d4af8488f6f790989b1ed76",
+    "brain/portability_archive.py": "252be489277905003273211d0dd076deafe8dc2df8fd6210c96423c9d44c4e85",
+    "brain/reconcile.py": "621fd4cd8001021614a6b482a27cefead9c37b2f663238a7e47f72f417b0f7cf",
+    "brain/secure_archive.py": "983bec347126d0f6dc9ebc0d35bc4c91e6ff3c459399b382bd1919e1b0fb315c",
+    "brain/service.py": "96edf926decbbad585d854497382f7b6a278d96a2015cee9061c256bcf3e9900",
+    "brain/sources.py": "f96b1a8cd801b3fb37fa373e720751bb22e006facc85fe6c3fffcde71498b93e",
+    "brain/store.py": "eb4b536bd3d785f0ed1b7fd4ac8fc69ae6b3b938c2cb8d940528f88e447026eb"
+  },
+  "seed": 49371
+}

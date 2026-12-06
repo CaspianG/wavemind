@@ -1,11 +1,27 @@
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
 from wavemind.effect_eval import ARMS, balanced, estimate, fingerprint, summarize
 from wavemind.effect_evidence import audit, verify_source
 from wavemind.effect_pilot_tasks import cases, verify
+
+
+def test_archived_dev_observations_regrade_offline():
+    folder = (
+        Path(__file__).resolve().parents[1] / "docs/brain/effect-program/dev-evidence"
+    )
+    report = audit(
+        folder,
+        "6d7dc90d64d6db46dda67e548591069d88d94cdb7c90abaef5c0e51376583bc7",
+        result_pin="6555eac062843d626205a31f85b7a206b5301066a0bc1eb0aea2371e09ac1d9a",
+        contexts=json.loads((folder / "expected-contexts.json").read_text("utf-8-sig")),
+        contexts_pin="4c6017b051ad0d0b7727457ab84faa95f4a9b7080d1d32168197301ae078116b",
+    )
+    assert report["regraded"] == 597 and report["recorded_cells"] == 600
+    assert report["corrected_vs_rag"] == report["regressed_vs_rag"] == 0
 
 
 def bundle(tmp_path):

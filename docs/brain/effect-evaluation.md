@@ -4,6 +4,10 @@ Start with nonsecret development data, not a customer's database. The source
 checkout exposes `wavemind eval` (also `python -m wavemind eval`). No command
 here signs up for a service, installs a model or reads provider credentials.
 
+[First run with all 200 development cases](effect-program/dev-evidence/README.md):
+597 parseable responses, no task successes in any arm. The gate to a paid
+comparison remains closed.
+
 ## Reproduce the local comparison
 
 1. Use a local Ollama installation with `qwen3:0.6b` already installed.
