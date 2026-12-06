@@ -35,8 +35,11 @@ a nonempty array. Each record has these fields:
 | `rights_holder`, `license`, `license_ref` | Named rights holder, license/grant identifier and HTTPS locator or namespaced URN for that grant. Links are not followed. |
 | `license_text`, `license_sha256`, `permitted_for_evaluation` | Supplied rights evidence and its exact UTF-8 SHA-256. Permission must be JSON `true`. An investigator must establish that the terms actually apply to the intended use. |
 
-Final must contain **exactly 2,500 each** of `programming`, `analytics`, `support`,
-and `business_process`: 10,000 total, with no quota override. Both splits
+Admission requires **exactly 50 dev cases and 2,500 final cases per domain** in
+`programming`, `analytics`, `support`, and `business_process`: 200 dev and
+10,000 final in total, with no quota override. A partial or unbalanced dev
+export fails with `dev_domain_quotas` even when all supplied records are disjoint:
+the overlap checks cannot cover omitted cases. Both splits
 reject duplicate task IDs, prompts, source locators, source text or source
 digests. All these identities and **each** grouping axis must be disjoint across
 splits. Text comparisons use Unicode NFKC, case folding, and collapsed

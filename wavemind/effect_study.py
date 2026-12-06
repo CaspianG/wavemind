@@ -19,7 +19,7 @@ from .evaluation_statistics import holm_adjust, paired_cluster_bootstrap
 
 
 DOMAINS = ("programming", "analytics", "support", "business_process")
-_FINAL_PER_DOMAIN = 2500
+_PER_DOMAIN = {"dev": 50, "final": 2500}
 _ORIGINS = ("licensed_field", "invented_fixture_not_final", "synthetic_development")
 _TASK = {"id", "domain", "prompt"}
 _PROVENANCE = {
@@ -78,8 +78,8 @@ def _records(obj, label):
     return records
 
 
-def _final_quota_met(counts):
-    return dict(counts) == dict.fromkeys(DOMAINS, _FINAL_PER_DOMAIN)
+def _quota_met(counts, split):
+    return dict(counts) == dict.fromkeys(DOMAINS, _PER_DOMAIN[split])
 
 
 def _locator(value):
@@ -167,7 +167,6 @@ def validate_dataset(dev=None, final=None, *, dev_sha256=None, final_sha256=None
                      withheld=None, withheld_sha256=None):
     """Check supplied records and pins only. No path, URL, verifier or model is opened."""
     problems, inventories = set(), {}
-    quotas = dict.fromkeys(DOMAINS, _FINAL_PER_DOMAIN)
     for split, bundle, pin in (("dev", dev, dev_sha256), ("final", final, final_sha256)):
         if bundle is None:
             if pin is not None:
@@ -176,8 +175,8 @@ def validate_dataset(dev=None, final=None, *, dev_sha256=None, final_sha256=None
         else:
             _pinned(bundle, pin, split)
             inventories[split] = _inventory(bundle, split, problems)
-    if "final" in inventories and not _final_quota_met(inventories["final"][1]):
-        problems.add("final_domain_quotas")
+            if not _quota_met(inventories[split][1], split):
+                problems.add(f"{split}_domain_quotas")
     if len(inventories) == 2:
         dev_axes, _, dev_times = inventories["dev"]
         final_axes, _, final_times = inventories["final"]
@@ -191,7 +190,8 @@ def validate_dataset(dev=None, final=None, *, dev_sha256=None, final_sha256=None
         problems.add("withheld_unchecked")
     return {
         "status": "unchecked" if len(inventories) < 2 else ("not_admitted" if problems else "admitted"),
-        "admitted": not problems, "required_per_domain": quotas,
+        "admitted": not problems, "required_per_domain": dict.fromkeys(DOMAINS, _PER_DOMAIN["final"]),
+        "required_dev_per_domain": dict.fromkeys(DOMAINS, _PER_DOMAIN["dev"]),
         "domain_counts": {k: dict(v[1]) for k, v in inventories.items()},
         "pins": {"dev": dev_sha256, "final": final_sha256, "withheld": withheld_sha256},
         "withheld_overlap": overlap, "problems": sorted(problems),

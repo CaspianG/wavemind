@@ -44,11 +44,9 @@ def _positive(value, ceiling):
 
 def _source():
     root = Path(__file__).parent
-    files = [
-        root / f
-        for f in ("effect_eval.py", "effect_pilot_tasks.py", "evaluation_statistics.py")
-    ]
-    files.extend(sorted((root / "brain").glob("*.py")))
+    # Include transitive first-party dependencies (e.g. the compiler and
+    # firewall). Earlier v1 receipts used only the Brain directory and runner.
+    files = sorted(root.rglob("*.py"))
     return {
         f.relative_to(root).as_posix(): hashlib.sha256(
             f.read_bytes().replace(b"\r\n", b"\n")
@@ -88,7 +86,7 @@ def estimate(
     models, arms = ([LOCAL_MODEL], ARMS) if dev else (FAMILIES, MATRIX)
     executions = tasks * len(arms) * len(models) * repeats
     return dict(
-        schema="wavemind.effect.plan.v1",
+        schema="wavemind.effect.plan.v2",
         profile=profile,
         tasks=tasks,
         repeats=repeats,
@@ -271,7 +269,7 @@ class LocalReader:
         )
 
 
-def summarize(rows):
+def summarize(rows, *, legacy=False):
     grouped, by_domain, pairs = (
         defaultdict(list),
         defaultdict(lambda: defaultdict(list)),
@@ -292,6 +290,7 @@ def summarize(rows):
             for v in values
             if v["input_tokens"] is not None and v["output_tokens"] is not None
         ]
+        executed = [v for v in values if v["status"] == "ok"]
         return dict(
             n=len(values),
             success_rate=sum(v["success"] for v in values) / len(values),
@@ -301,12 +300,33 @@ def summarize(rows):
             metered_rows=len(known),
             reader_p50_ms=statistics.median(lat) if lat else None,
             reader_p95_ms=lat[math.ceil(0.95 * len(lat)) - 1] if lat else None,
+            **(
+                {}
+                if legacy
+                else dict(
+                    executed=len(executed),
+                    executed_success_rate=(
+                        sum(v["success"] for v in executed) / len(executed)
+                    )
+                    if executed
+                    else None,
+                    unexecuted=sum(v["status"] == "unexecuted" for v in values),
+                )
+            ),
         )
 
     paired = {}
     ids = {k[0] for k in pairs}
     for arm in ("rag", "none"):
         if not all((i, arm) in pairs and (i, "wavemind") in pairs for i in ids):
+            continue
+        completed = sum(
+            all(pairs[i, a]["status"] == "ok" for a in (arm, "wavemind")) for i in ids
+        )
+        if not legacy and completed != len(ids):
+            paired["wavemind_vs_" + arm] = dict(
+                observed_effect=None, completed_pairs=completed, planned_pairs=len(ids)
+            )
             continue
         data = [
             dict(

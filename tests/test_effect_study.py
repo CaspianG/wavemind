@@ -83,11 +83,36 @@ def test_source_and_license_checks_are_on_bytes_not_just_digest_shape():
 
 def test_quota_decision_on_aggregate_counts_only_not_a_final_corpus():
     counts = dict.fromkeys(study.DOMAINS, 2500)
-    assert study._final_quota_met(counts)
+    assert study._quota_met(counts, "final")
     for delta in (-1, 1):
-        assert not study._final_quota_met(dict(counts, support=2500 + delta))
-    assert not study._final_quota_met(dict(counts, analytics=2499, support=2501))
-    assert not study._final_quota_met(dict(counts, invented_fixture_not_final=1))
+        assert not study._quota_met(dict(counts, support=2500 + delta), "final")
+    assert not study._quota_met(dict(counts, analytics=2499, support=2501), "final")
+    assert not study._quota_met(dict(counts, invented_fixture_not_final=1), "final")
+
+
+@pytest.mark.parametrize("support,analytics,quota_ok", [
+    (49, 50, False), (49, 51, False), (51, 50, False), (50, 50, True),
+])
+def test_complete_development_export_required_even_without_overlap(support, analytics, quota_ok):
+    dev, final = bundle("dev"), bundle("final")
+    template = dev["records"].pop()
+    counts = dict(programming=50, business_process=50, support=support, analytics=analytics)
+    for domain, count in counts.items():
+        for i in range(count):
+            key = f"dev-{domain}-{i}"
+            task = dict(id=key, domain=domain, prompt=key + "?")
+            dev["records"].append(dict(template, task=task, task_sha256=study.checksum(task),
+                                       source_ref="urn:fixture:" + key, source_text=key,
+                                       source_sha256=sha(key)))
+    withheld = {"records": [dict.fromkeys(("id_sha256", "prompt_sha256", "source_sha256"), sha("other"))]}
+    report = inspect(dev, final, withheld=withheld, withheld_sha256=study.checksum(withheld))
+    assert report["withheld_overlap"] == "no_match_in_supplied_inventory"
+    assert report["required_dev_per_domain"] == dict.fromkeys(counts, 50)
+    expected = {"non_field_final_record", "final_domain_quotas"}  # intentionally non-final fixture
+    if not quota_ok:
+        expected.add("dev_domain_quotas")
+    assert set(report["problems"]) == expected
+    assert not report["admitted"]
 
 
 def test_expected_answer_keys_nested_payload_bad_license_and_checksums_rejected():

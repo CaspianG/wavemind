@@ -23,6 +23,7 @@ def _match(pattern, value):
 def _validated(rows, pin):
     _check(isinstance(rows, list) and rows and fingerprint(rows) == pin)
     identities = set()
+    rubrics = {}
     for r in rows:
         _check(isinstance(r, dict) and set(r) == _CELL)
         _check(
@@ -39,6 +40,9 @@ def _validated(rows, pin):
             )
         )
         identity = (r["case_id"], r["arm"], r["model"], r["repeat"])
+        _check(
+            rubrics.setdefault(r["case_id"], r["rubric_sha256"]) == r["rubric_sha256"]
+        )
         _check(identity not in identities)
         identities.add(identity)
 

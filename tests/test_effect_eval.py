@@ -50,7 +50,13 @@ def test_summary_retains_errors_and_reports_the_competitor_and_domain():
     assert result["arms"]["rag"]["success_rate"] == 0.5
     assert result["arms"]["rag"]["errors"] == 2
     assert result["domains"]["support"]["wavemind"]["success_rate"] == 1
-    assert result["paired"]["wavemind_vs_rag"]["mean_difference"] == 0.5
+    assert result["paired"]["wavemind_vs_rag"]["observed_effect"] is None
+    assert result["paired"]["wavemind_vs_rag"]["completed_pairs"] == 2
+    assert result["arms"]["rag"]["executed_success_rate"] == 1
+    assert result["arms"]["rag"]["executed"] == 2
+    rows[0]["status"] = "unexecuted"
+    no_pair = summarize(rows)["paired"]["wavemind_vs_none"]
+    assert no_pair["observed_effect"] is None and no_pair["completed_pairs"] == 3
     assert "NaN" not in json.dumps(result, allow_nan=False)
     with pytest.raises(ValueError):
         summarize(rows + [rows[0]])

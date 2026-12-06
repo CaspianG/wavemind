@@ -4,7 +4,7 @@ import json
 import pytest
 
 from wavemind.effect_eval import ARMS, balanced, estimate, fingerprint, summarize
-from wavemind.effect_evidence import audit
+from wavemind.effect_evidence import audit, verify_source
 from wavemind.effect_pilot_tasks import cases, verify
 
 
@@ -29,7 +29,7 @@ def bundle(tmp_path):
                     output_tokens=2,
                     latency_ms=1,
                     reason=None,
-                    evidence_sha256="b" * 64,
+                    evidence_sha256=fingerprint("" if arm == "none" else arm),
                 )
             )
     data = b"".join((json.dumps(row) + "\n").encode() for row in rows)
@@ -61,6 +61,23 @@ def test_offline_audit_rechecks_outcomes_and_preserves_counterexamples(tmp_path)
         report["regressed_vs_rag"] == 0
         and not report["inference_independently_reproduced"]
     )
+    with pytest.raises(ValueError, match="result"):
+        audit(tmp_path, fingerprint(p), result_pin="0" * 64)
+    contexts = {
+        c.id: {a: fingerprint("" if a == "none" else a) for a in ARMS}
+        for c in balanced(cases(), 4)
+    }
+    assert audit(
+        tmp_path, fingerprint(p), contexts=contexts, contexts_pin=fingerprint(contexts)
+    )["recorded_context_hashes_reconciled"]
+    contexts[next(iter(contexts))]["rag"] = fingerprint("wavemind")
+    with pytest.raises(ValueError, match="context"):
+        audit(
+            tmp_path,
+            fingerprint(p),
+            contexts=contexts,
+            contexts_pin=fingerprint(contexts),
+        )
 
 
 def test_audit_catches_fabricated_grade_even_with_updated_checksum(tmp_path):
@@ -72,3 +89,48 @@ def test_audit_catches_fabricated_grade_even_with_updated_checksum(tmp_path):
     (tmp_path / "result.json").write_text(json.dumps(r), encoding="utf-8")
     with pytest.raises(ValueError, match="verifier"):
         audit(tmp_path, fingerprint(p))
+
+
+def test_source_verification_reads_immutable_objects_not_working_files(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args])
+
+    git("init", "--quiet")
+    root = tmp_path / "wavemind"
+    (root / "brain").mkdir(parents=True)
+    paths = [
+        "effect_eval.py",
+        "effect_pilot_tasks.py",
+        "evaluation_statistics.py",
+        "brain/test.py",
+    ]
+    for path in paths:
+        (root / path).write_bytes(b"old\n")
+    git("add", "wavemind")
+    git(
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    )
+    sha = git("rev-parse", "HEAD").decode().strip()
+    (root / "brain/test.py").write_bytes(b"different\n")
+    manifest = dict.fromkeys(paths, hashlib.sha256(b"old\n").hexdigest())
+    assert verify_source(tmp_path, sha, manifest) == sha
+    with pytest.raises(ValueError):
+        verify_source(
+            tmp_path,
+            sha,
+            {k: v for k, v in manifest.items() if not k.startswith("brain/")},
+        )
+    with pytest.raises(ValueError):
+        verify_source(tmp_path, sha, dict(manifest, **{"brain/test.py": "f" * 64}))
+    with pytest.raises(ValueError):
+        verify_source(tmp_path, "HEAD", manifest)

@@ -39,6 +39,14 @@ fixture**, not autonomous work at a company. Timing for preparing all contexts
 is separate from reader latency. Don't use these reader percentiles as a search
 SLO. The one-call answers are not general software patches or customer tickets.
 
+Both retrieval arms select the same historical episode: RAG supplies its
+full text; WaveMind supplies the retained procedure. This measures a difference
+between those two presentations. It cannot establish that verification itself
+was responsible. A mechanism study needs an additional control that supplies
+the **identical procedure text** without the verification step. Arm rates weight
+cases equally; in the paired intervals each observed workflow family has
+equal weight, which may give a different contrast on a partial dev selection.
+
 ## What goes to an independent evaluator
 
 The [study protocol](effect-program/protocol.md) separates collection, blind
@@ -64,6 +72,10 @@ For [successor and longitudinal studies](effect-study.md), compare inherited
 memory with a reset copy on the **same successor**. For [partner pilots](field-outcomes.md),
 record hours, costs and interventions as well as success. Neither study can
 be replaced by replaying the development fixture.
+
+The [six-arm analyzer](effect-matrix.md) consumes a separate custodian-approved
+schedule and graded ledger. It reports non-execution, errors and unknown costs
+without treating unavailable competitors as losses.
 
 ## Estimate the larger study without running it
 
@@ -102,11 +114,40 @@ Benchmark spend authority and infrastructure budgets require separate approval.
 
 ## Industrial claims are a separate measurement
 
-`python -m wavemind.effect_slo buckets.jsonl --start-minute UNIX_UTC_MINUTE
---days 30 --qps 100` grades a fixed window; use 90 days for the extended window.
-Each JSON line records a UTC epoch minute, attempted/succeeded operations,
-successful reads and how many took at most 50/100 ms, resident records and
-tenant-isolation violations. Field names are in the module's `FIELDS`.
-Use an independent load generator and external probes. Missing minutes do not
-count as uptime. A numerically passing JSON file cannot authenticate a cluster,
-prove effective tenant probes or certify production availability.
+Freeze the UTC start minute, duration, total offered QPS and offered **read**
+QPS before collection. For a 100 QPS workload of 80 reads and 20 writes/s:
+
+```console
+python -m wavemind.effect_slo buckets.jsonl --start-minute UNIX_UTC_MINUTE --days 30 --qps 100 --read-qps 80
+```
+
+In `wavemind.effect.load_window.v2`, both rates are required integers:
+`0 < read_qps < qps`; write QPS is the remainder. Count only the two frozen
+operation classes. Each JSON line has `minute` (UTC Unix minute), `attempted`,
+`succeeded`, `read_attempted`, `read_ok`, `read_le_50ms`, `read_le_100ms`,
+`resident_records`, and `tenancy_violations`. Write attempts and successes
+are the corresponding totals minus reads. Latency bins are cumulative counts of
+correct, successful reads. Denials, errors and timeouts on offered operations
+remain in attempts, never in successes or latency bins. Omit a minute whose
+instrumentation failed; never fill it with assumed successes. Old buckets
+without attempted reads and impossible counter partitions are rejected.
+
+A minute is **at load** only with at least 60 times each class's offered QPS
+in attempts and at least 100 million resident records, regardless of outcomes.
+Extra writes cannot replace missing reads or vice versa. A good minute also
+requires a success in both classes and at least 99.99% aggregate request
+success. A fully failed minute can be at load, but cannot be good.
+
+The window is half open and continuous. All 43,200 (30d) or 129,600 (90d)
+minutes must be observed at load for the numeric verdict. Missing or
+underloaded minutes count against availability and withhold both latency
+flags. At 99.99%, at most **4 or 12 whole minutes**, respectively, may be bad.
+These are minute-bucket limits, not measurements of seconds of downtime.
+The window must also have at least 99.99% request success, zero reported
+tenant violations, and at least 95% of **all attempted reads** successfully
+completed within 100 ms. The 50 ms threshold is reported separately. Neither
+latency flag is a percentile computed only from surviving responses.
+
+Use an independent generator and separate external uptime and tenant probes.
+`numeric_targets_met` grades submitted counters; `external_admission` is always
+false. It neither authenticates a cluster nor certifies production availability.

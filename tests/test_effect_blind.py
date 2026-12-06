@@ -70,6 +70,7 @@ def test_blind_packets_strip_method_and_bind_observation():
         lambda r: r + r[:1],
         lambda r: [dict(r[0], method_hint="private"), r[1]],
         lambda r: [dict(r[0], observed_state_sha256="../path"), r[1]],
+        lambda r: [dict(r[0], rubric_sha256="b" * 64), r[1]],
     ],
 )
 def test_blind_refuses_duplicate_cell_unexpected_metadata_or_unpinned_input(bad):
