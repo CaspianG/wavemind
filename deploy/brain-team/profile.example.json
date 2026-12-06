@@ -1,0 +1,23 @@
+{
+  "schema": "brain-team.profile.v1",
+  "deployment": "engineering-staging",
+  "reviewer": "staging-security-review",
+  "probe_nonce": "93ddc32688714ce7bccd20f539cc7182",
+  "release_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tenant": "engineering",
+  "member_brain": "brain-development-a",
+  "foreign_brain": "brain-development-b",
+  "origin": "https://brain.example.invalid",
+  "certificate_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "issuer": "https://identity.example.invalid/realms/staging",
+  "authorization_endpoint": "https://identity.example.invalid/realms/staging/authorize",
+  "token_endpoint": "https://identity.example.invalid/realms/staging/token",
+  "jwks_uri": "https://identity.example.invalid/realms/staging/certs",
+  "client_id": "brain-engineering-staging",
+  "redirect_uri": "https://brain.example.invalid/oidc/callback",
+  "node_ipv4": "10.44.0.10",
+  "probe_ipv4": "10.44.1.20",
+  "data": {"mount": "/srv/wavemind/engineering/state", "luks_uuid": "66ec1128-c584-420b-98b2-bd7616a43b72"},
+  "backup": {"mount": "/srv/wavemind-backups/engineering", "luks_uuid": "85dce631-31c5-41de-aa12-3d97541b7fbc"},
+  "restore_canary_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+}

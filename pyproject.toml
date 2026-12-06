@@ -46,6 +46,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+signed-outcomes = [
+  "cryptography>=41",
+]
 sentence = [
   "sentence-transformers>=3",
 ]

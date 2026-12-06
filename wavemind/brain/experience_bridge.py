@@ -5,6 +5,7 @@ import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .access import _not_found, require_access
+from . import attestations
 from .models import BrainError, Principal, bounded_text
 from .sources import resolve_citation, context_pending
 from .store import record_change
@@ -75,6 +76,8 @@ class ExperienceBridge:
         self.store = store
         self.private = PrivateRuntime(state_dir)
         self.verifiers = {}
+        self._signed_policies = {}
+        self._renewal_history = {}
 
     def _outcome(self, conn, principal, brain_id, outcome_id):
         require_access(conn, principal, brain_id, "read")
@@ -198,6 +201,80 @@ class ExperienceBridge:
             raise invalid()
         self.verifiers[verifier_id] = (source.value, callback)
 
+    def configure_signed_outcomes(self, policy, *, renewal_history=()):
+        if type(policy) is not attestations.SignedOutcomePolicy:
+            raise ValueError("Expected a signed outcome trust policy.")
+        if type(renewal_history) not in (tuple, list) or len(renewal_history) > 8:
+            raise ValueError("Expected at most eight historical renewal pins.")
+        history = tuple(renewal_history)
+        if (
+            any(
+                type(p) is not attestations.SignedOutcomePolicy
+                or (p.tenant_id, p.brain_id, p.policy_sha256)
+                != (policy.tenant_id, policy.brain_id, policy.policy_sha256)
+                for p in history
+            )
+            or len({p.public_key for p in (policy, *history)}) != len(history) + 1
+        ):
+            raise ValueError(
+                "Historical pins must be distinct and match the active policy scope."
+            )
+        # Serialize local pin replacement with admission and consumption snapshots.
+        with self.store.transaction():
+            self._signed_policies[policy.brain_id] = policy
+            self._renewal_history[policy.brain_id] = history
+
+    def check_handoff_renewal(self, *, signed, principal, brain_id, **intent):
+        with self.store.transaction(write=signed is not None) as conn:
+            require_access(conn, principal, brain_id, "record_outcome")
+            return attestations.renew_action(
+                self,
+                conn,
+                self._signed_policies.get(brain_id),
+                history=self._renewal_history.get(brain_id, ()),
+                signed=signed,
+                principal=principal,
+                brain_id=brain_id,
+                **intent,
+            )
+
+    def authorize_signed_handoff_action(
+        self, *, principal, brain_id, receipt_id, expected_run_id, expected_procedure_id
+    ):
+        with self.store.transaction() as conn:
+            require_access(conn, principal, brain_id, "record_outcome")
+            return attestations.authorize_action(
+                self,
+                conn,
+                self._signed_policies.get(brain_id),
+                principal=principal,
+                brain_id=brain_id,
+                receipt_id=receipt_id,
+                expected_run_id=expected_run_id,
+                expected_procedure_id=expected_procedure_id,
+            )
+
+    def verify_signed_outcome(
+        self,
+        *,
+        principal,
+        brain_id,
+        outcome_id,
+        evidence_citation_ids,
+        envelope,
+        signature,
+    ):
+        return self._verify(
+            principal=principal,
+            brain_id=brain_id,
+            outcome_id=outcome_id,
+            success=None,
+            evidence_citation_ids=evidence_citation_ids,
+            note="",
+            verifier_id=None,
+            signed=(envelope, signature),
+        )
+
     def verify_outcome(
         self,
         *,
@@ -248,6 +325,7 @@ class ExperienceBridge:
         evidence_citation_ids,
         note,
         verifier_id,
+        signed=None,
     ):
         with self.store.transaction(write=True) as conn:
             require_access(conn, principal, brain_id, "verify_outcome")
@@ -270,7 +348,23 @@ class ExperienceBridge:
                     raise BrainError(
                         "cleanup_pending", "Private experience cleanup is pending."
                     )
-            if verifier_id is not None:
+            if signed is not None:
+                policy = self._signed_policies.get(brain_id)
+                proof = attestations.verify_for_outcome(
+                    conn,
+                    policy,
+                    principal=principal,
+                    row=row,
+                    data=data,
+                    receipt=receipt,
+                    packet=packet,
+                    evidence=evidence,
+                    signed=signed,
+                )
+                success = proof["envelope"]["success"]
+                verifier_id = policy.signer_id
+                source, mode = "tool", "signed_attestation"
+            elif verifier_id is not None:
                 if (
                     not isinstance(verifier_id, str)
                     or verifier_id not in self.verifiers
@@ -318,6 +412,8 @@ class ExperienceBridge:
                 "evidence_citation_ids": sorted({c["id"] for c in evidence}),
                 "note": note,
             }
+            if signed is not None:
+                verification["attestation"] = proof
             if data["verification"] is not None:
                 if data["verification"] != verification:
                     raise BrainError(
@@ -338,6 +434,17 @@ class ExperienceBridge:
             ]
             keys += [digest(["citation", c["id"]]) for c in evidence]
             keys += [digest(["evidence_content", c["text"]]) for c in evidence]
+            if signed is not None:
+                keys.append(
+                    digest(
+                        [
+                            "signed-outcome-nonce-v1",
+                            policy.tenant_id,
+                            policy.signer_id,
+                            proof["envelope"]["nonce"],
+                        ]
+                    )
+                )
             keys = sorted(set(keys))
             replay = any(
                 conn.execute(
@@ -347,15 +454,18 @@ class ExperienceBridge:
                 for key in keys
             )
             status = "verified" if success else "failed"
+            if signed is not None and replay:
+                raise attestations.rejected()
             data["integration_status"] = "replay" if replay else "pending"
             if not evidence or not data["procedure"]:
                 data["integration_status"] = "incomplete"
-            if data["integration_status"] == "pending":
+            if signed is not None or data["integration_status"] == "pending":
                 for key in keys:
                     conn.execute(
                         "INSERT INTO brain_experience_evidence VALUES (?,?,?)",
                         (brain_id, key, outcome_id),
                     )
+            if data["integration_status"] == "pending":
                 data["_runtime_verification"] = {
                     "evidence_id": digest([brain_id, data["_run"]]),
                     "source": source,

@@ -138,6 +138,31 @@ class BrainService:
             verifier_id=verifier_id, source=source, callback=callback
         )
 
+    def configure_signed_outcomes(self, policy, *, renewal_history=()):
+        """Trusted local configuration; never accept trust roots from a request."""
+        self.experience.configure_signed_outcomes(
+            policy, renewal_history=renewal_history
+        )
+
+    def verify_signed_outcome(
+        self,
+        *,
+        principal,
+        brain_id,
+        outcome_id,
+        evidence_citation_ids,
+        envelope,
+        signature,
+    ):
+        return self.experience.verify_signed_outcome(
+            principal=principal,
+            brain_id=brain_id,
+            outcome_id=outcome_id,
+            evidence_citation_ids=evidence_citation_ids,
+            envelope=envelope,
+            signature=signature,
+        )
+
     def verify_outcome_with(
         self,
         *,
@@ -229,6 +254,52 @@ class BrainService:
             run_id=run_id,
             action="Apply verified procedure " + procedure_id,
             procedure_id=procedure_id,
+        )
+
+    def authorize_signed_handoff_action(
+        self, *, principal, brain_id, receipt_id, expected_run_id, expected_procedure_id
+    ):
+        """Final, non-transferable decision for an executor requiring signed steps."""
+        return self.experience.authorize_signed_handoff_action(
+            principal=principal,
+            brain_id=brain_id,
+            receipt_id=receipt_id,
+            expected_run_id=expected_run_id,
+            expected_procedure_id=expected_procedure_id,
+        )
+
+    def prepare_signed_handoff_renewal(
+        self, *, principal, brain_id, receipt_id, expected_run_id, expected_procedure_id
+    ):
+        """Return the complete recheck manifest. This is not a dispatch decision."""
+        return self.experience.check_handoff_renewal(
+            signed=None,
+            principal=principal,
+            brain_id=brain_id,
+            receipt_id=receipt_id,
+            expected_run_id=expected_run_id,
+            expected_procedure_id=expected_procedure_id,
+        )
+
+    def authorize_renewed_handoff_action(
+        self,
+        *,
+        principal,
+        brain_id,
+        receipt_id,
+        expected_run_id,
+        expected_procedure_id,
+        envelope,
+        signature,
+    ):
+        """Consume a fresh external authorization for exactly one critical receipt."""
+        return self.experience.check_handoff_renewal(
+            signed=(envelope, signature),
+            principal=principal,
+            brain_id=brain_id,
+            receipt_id=receipt_id,
+            expected_run_id=expected_run_id,
+            expected_procedure_id=expected_procedure_id,
         )
 
     def begin_action(

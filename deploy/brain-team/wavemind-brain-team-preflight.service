@@ -1,0 +1,24 @@
+[Unit]
+Description=WaveMind D3 offline preflight only (never starts Brain or opens ingress)
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=~@network-io
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /opt/wavemind/brain-team/preflight.py --profile /etc/wavemind/brain-team/profile.json --evidence /etc/wavemind/brain-team/probes.json --pins /etc/wavemind-review/brain-team-pins.json --check-host-storage

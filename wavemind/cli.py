@@ -246,6 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sub = parser.add_subparsers(dest="command")
+    sub.add_parser("eval", help="Preflight, estimate and run a cost-gated memory comparison")
 
     sub.add_parser("quickstart", help="Show the shortest CLI path")
 
@@ -3184,6 +3185,10 @@ def handle_workspace_command(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     configure_stdio()
     selected = sys.argv[1:] if argv is None else argv
+    if selected and selected[0] == "eval":
+        from .effect_eval import main as eval_main
+
+        return eval_main(selected[1:])
     if selected and selected[0] == "brain":
         from .brain.cli import main as brain_main
 

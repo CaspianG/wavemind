@@ -1,0 +1,16 @@
+{
+  "schema": "wavemind.brain.windows.v1",
+  "status": "TEMPLATE_NOT_APPROVED",
+  "version": "0.0.0.0",
+  "publisher": "CN=UNAPPROVED",
+  "release_cert_sha256": "REPLACE_WITH_APPROVED_DER_CERTIFICATE_SHA256",
+  "python": "3.13.0",
+  "pip": "REPLACE_WITH_BUILDER_PIP_VERSION",
+  "csc_sha256": "REPLACE_WITH_APPROVED_COMPILER_HASH",
+  "makeappx_sha256": "REPLACE_WITH_APPROVED_PACKER_HASH",
+  "extras": [],
+  "runtime": {"file": "python-3.13.0-embed-amd64.zip", "sha256": "REPLACE_WITH_APPROVED_HASH"},
+  "wheels": [
+    {"name": "wavemind", "version": "2.14.0", "file": "wavemind-2.14.0-py3-none-any.whl", "sha256": "REPLACE_WITH_APPROVED_HASH"}
+  ]
+}
