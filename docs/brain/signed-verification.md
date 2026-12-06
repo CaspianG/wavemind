@@ -162,8 +162,8 @@ This conservative path accepts only one selected procedure with 3 to 64 direct,
 completed, independently admitted signed successes. Mixed manual/callback,
 failed, nested experience-derived, incomplete, revoked or ambiguous lineage
 is not partially filtered into a signed procedure. All proofs must still be
-within their signed lifetimes at dispatch: the earliest expiry blocks the whole
-procedure. Historical audit remains available; this is not indefinite reuse.
+within their signed lifetimes at dispatch: the earliest expiry blocks this
+ordinary strict check. Adding newer runs does not discard the old ones.
 
 Trust pins are **not persisted or restored**. After restart or restore the check
 denies until the host supplies trust again. Restore also requires a fresh packet
@@ -173,3 +173,78 @@ the host must protect its clock, trust configuration, database and archive
 integrity. There is no immutable per-Brain flag, schema migration or global
 signed-only write policy. A deployment that can skip this executor call does
 not enforce signed-only actions.
+
+## Reauthorize one receipt
+
+When historical proofs have expired, the executor may *explicitly request a new
+independent decision* for one fresh handoff receipt. This does not start a new
+training generation, extend old signatures, authorize future jobs, or turn a
+failed dispatch check into an automatic retry. Without the new signature the
+receipt is not authorized by this path.
+
+1. Build a fresh procedure-bound receipt. Authenticate the executor and prepare
+   a manifest with the expected job IDs. Preparation is a read, not approval.
+2. The external runner checks the actual intended action and **every** listed
+   outcome against the approved policy, using independently obtained reports,
+   observations and evidence. It checks that the original receipt, evidence
+   and report digests match those materials, verifies the manifest commitment,
+   and signs its own result for this job. The runner must not sign merely
+   because the envelope contains historical successes or the caller supplied a
+   digest. Brain does not implement or establish this external evaluation.
+3. Immediately before dispatch, submit the detached signature. Brain rebuilds
+   the full manifest under live authority in a write transaction. Only the
+   original proofs' *current* expiry is relaxed: all must have been valid at
+   admission. Both the old signer and the renewal signer must be independent
+   of the original reporters and actors. The renewal signer cannot be the
+   dispatching principal. Mixed, failed, revoked or otherwise ineligible
+   support still blocks the entire action, including after manifest preparation.
+
+```python
+intent = dict(principal=authenticated_principal, brain_id=brain_id,
+              receipt_id=receipt["id"], expected_run_id=job.run_id,
+              expected_procedure_id=job.procedure_id)
+review = service.prepare_signed_handoff_renewal(**intent)
+# External verifier returns bytes only after its own policy evaluation.
+wire, signature = external_runner.review_and_sign(job, review)
+decision = service.authorize_renewed_handoff_action(
+    **intent, envelope=wire, signature=signature,
+)
+```
+
+`external_runner` above is supplied by the deployment. The signed wire is the
+same bounded canonical JSON encoding and raw detached Ed25519 format described
+above, with a separate schema: `wavemind.brain.signed-action-renewal.v1`.
+Start with exactly `review["subject"]`: schema, tenant, Brain, signer, policy
+digest, receipt ID and digest, procedure ID, `run_sha256` (digest of the JSON
+run ID string), and `support_sha256`. The latter hashes the canonical JSON
+array `review["support"]`, sorted by outcome ID. Each entry contains exactly
+`outcome_id` and the complete validated historical `proof` (original envelope,
+signature hex, public-key fingerprint and acceptance second). Add integer
+`issued_at` and `expires_at`, a fresh 16-byte nonce in lowercase hex, and the
+runner's boolean `success`. Issuance cannot predate the receipt's creation
+second. A signed failure, expired renewal or changed manifest never permits dispatch.
+
+For key rotation, the host may configure
+`service.configure_signed_outcomes(active_pin, renewal_history=(old_pin,))`.
+At most eight distinct historical keys are allowed, for the same tenant, Brain
+and policy artifact. They are **verification-only** for original proofs in
+this renewal flow. Only the active key can authorize a new action. Reconfiguring
+without historical pins drops them. Never retain a compromised key as a history
+pin; changing the policy artifact is not a supported renewal.
+
+A successful call reserves both the nonce and the receipt in the existing Brain
+replay ledger and writes a receipt audit event. A second call is rejected,
+including after restart. Archive the returned detached renewal proof with the
+executor's job record; Brain does not replace the original proofs or persist a
+reusable generation. A lost response is not permission to dispatch or to issue a
+second job. External exactly-once execution and storage rollback remain outside
+this guarantee.
+
+**Recovery with a different owner:** restoring into a normally initialized
+profile creates a different bootstrap identity and does not restore memberships.
+Even with verified current history, a fresh ordinary receipt and the correct
+signing pins, both strict paths deny while an original verification submitter is
+no longer authorized on the target. Re-pinning a key is not a membership grant.
+Do not grant obsolete owner identities merely to make replay work. This feature
+does not migrate old approvals to a new owner; use newly established eligible
+support or do not dispatch. Tests distinguish this case from same-owner restore.

@@ -1,6 +1,7 @@
 """Local age envelope for the authoritative Brain archive, not database encryption."""
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from .auth import BrainAuth
+from .auth import BrainAuth, _digest
 from .cli import _credential, local_path
 from .models import BrainError
 from .portability import _bootstrap, _owner
@@ -105,7 +106,47 @@ def _stamp(conn):
     return conn.execute("PRAGMA data_version").fetchone()[0], conn.total_changes
 
 
-def _backup(args, service, principal, age):
+def _publish(partial, dest):
+    try:
+        if os.name == "nt":
+            # Same-volume, write-through rename. Neither REPLACE_EXISTING nor
+            # COPY_ALLOWED is set; never fall back to a visible partial copy.
+            import ctypes
+            from ctypes import wintypes
+
+            move = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
+            move.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+            move.restype = wintypes.BOOL
+            if not move(str(partial), str(dest), 0x8):
+                raise ctypes.WinError(ctypes.get_last_error())
+        else:
+            os.link(partial, dest)
+    except FileExistsError:
+        raise BrainError(
+            "destination_exists", "Choose a new backup destination."
+        ) from None
+
+
+def _sync_publication(parent):
+    if os.name == "posix":
+        try:
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            raise BrainError(
+                "archive_durability_unknown",
+                "Archive published, but directory sync failed; inspect the destination.",
+            ) from None
+
+
+def _changed():
+    return BrainError("snapshot_changed", "Brain state changed; retry the backup.")
+
+
+def _backup(args, service, principal, age, auth, token):
     recipients = args.recipient
     if len(recipients) > 32 or not all(_RECIPIENT.fullmatch(r) for r in recipients):
         raise BrainError(
@@ -115,6 +156,16 @@ def _backup(args, service, principal, age):
     with service.store.transaction() as conn:
         _owner(conn, principal, args.brain_id, "manage_access", "export", "read")
         stamp = _stamp(conn)
+        linked = (
+            conn.execute(
+                "SELECT 1 FROM brain_experience_links WHERE brain_id=? LIMIT 1",
+                (args.brain_id,),
+            ).fetchone()
+            is not None
+        )
+        runtime = service.experience.private
+        private = runtime.store if linked and runtime.path.is_file() else None
+        private_stamp = _stamp(private.conn) if private is not None else None
     dest = local_path(args.destination)
     if dest.is_relative_to(service.store.path.parent.resolve()):
         raise BrainError(
@@ -123,38 +174,55 @@ def _backup(args, service, principal, age):
     if dest.exists():
         raise BrainError("destination_exists", "Choose a new backup destination.")
 
-    with _scratch(args.scratch_dir) as raw:
-        scratch = Path(raw)
+    with ExitStack() as staging:
+        scratch = Path(staging.enter_context(_scratch(args.scratch_dir)))
+        stage = (
+            Path(staging.enter_context(_scratch(args.ciphertext_stage_dir)))
+            if args.ciphertext_stage_dir
+            else scratch
+        )
+        if stage.stat().st_dev != dest.parent.stat().st_dev:
+            raise BrainError(
+                "invalid_path",
+                "Choose private ciphertext staging on the destination filesystem.",
+            )
         plain = scratch / "snapshot.wmb"
         result = service.backup_brain(
             principal=principal, brain_id=args.brain_id, destination=plain
         )
-        # backup_brain held authority through creation of the private snapshot.
-        # Bridge its transaction to ciphertext publication without a revocation gap.
-        with service.store.transaction(write=True) as conn:
+        partial = stage / "ciphertext"
+        with (
+            plain.open("rb") as source,
+            open(partial, "x+b", opener=lambda p, f: os.open(p, f, 0o600)) as output,
+        ):
+            _age([age, "--encrypt", *flags], source, output, scratch)
+            output.flush()
+            os.fsync(output.fileno())
+            output.seek(0)
+            _ciphertext(output)
+        plain.unlink()
+
+        # Lock order: credentials, Brain authority, linked private runtime.
+        # Only the no-replace publication belongs in this critical section.
+        with ExitStack() as guards:
+            credentials = guards.enter_context(auth._transaction())
+            conn = guards.enter_context(service.store.transaction(write=True))
+            if linked and runtime.path.is_file() != (private is not None):
+                raise _changed()
+            if private is not None:
+                guards.enter_context(private._lock)
+                private.conn.execute("BEGIN IMMEDIATE")
+                guards.callback(private.conn.rollback)
+                if _stamp(private.conn) != private_stamp:
+                    raise _changed()
+            live = auth._principal(auth._live(credentials, digest=_digest(token)))
+            if live != principal:
+                raise BrainError("unauthenticated", "Backup credential changed.")
+            _owner(conn, live, args.brain_id, "manage_access", "export", "read")
             if _stamp(conn) != stamp:
-                raise BrainError(
-                    "snapshot_changed", "Brain state changed; retry the backup."
-                )
-            with tempfile.TemporaryDirectory(
-                prefix=".wmb-seal-", dir=dest.parent
-            ) as stage:
-                partial = Path(stage) / "ciphertext"
-                with plain.open("rb") as source, partial.open("x+b") as output:
-                    _age([age, "--encrypt", *flags], source, output, scratch)
-                    output.flush()
-                    os.fsync(output.fileno())
-                    output.seek(0)
-                    _ciphertext(output)
-                try:
-                    if os.name == "nt":
-                        os.rename(partial, dest)  # On Windows rename cannot replace.
-                    else:
-                        os.link(partial, dest)  # Atomic no-replace, same filesystem.
-                except FileExistsError:
-                    raise BrainError(
-                        "destination_exists", "Choose a new backup destination."
-                    ) from None
+                raise _changed()
+            _publish(partial, dest)
+        _sync_publication(dest.parent)
     return {**result, "archive": str(dest), "encryption": "age"}
 
 
@@ -210,6 +278,10 @@ def main(argv=None):
             help="Existing private directory on operator-protected encrypted storage or RAM.",
         )
         if name == "backup":
+            command.add_argument(
+                "--ciphertext-stage-dir",
+                help="Private staging on the destination filesystem; defaults to scratch.",
+            )
             command.add_argument("--brain-id", required=True)
             command.add_argument("--destination", required=True)
             command.add_argument(
@@ -240,10 +312,13 @@ def main(argv=None):
                 "bootstrap_required", "Select a previously initialized Brain profile."
             )
         auth = BrainAuth(state)
-        principal = auth.authenticate(_credential(args))
+        token = _credential(args)
+        principal = auth.authenticate(token)
         service = BrainService(state, bootstrap_owner=auth.owner_identity)
-        operation = _backup if args.command == "backup" else _restore
-        result = operation(args, service, principal, age)
+        if args.command == "backup":
+            result = _backup(args, service, principal, age, auth, token)
+        else:
+            result = _restore(args, service, principal, age)
         print(json.dumps(result, allow_nan=False))
         return 0
     except BrainError as error:

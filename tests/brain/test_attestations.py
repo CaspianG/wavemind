@@ -5,6 +5,7 @@ import hashlib
 import json
 import secrets
 import time
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -28,8 +29,12 @@ def canonical(obj):
 
 @pytest.fixture
 def harness(action_fixture):
-    ed = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
     s, owner, agent, brain, _, _ = action_fixture
+    return _harness(s, owner, agent, brain)
+
+
+def _harness(s, owner, agent, brain):
+    ed = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
     key = ed.Ed25519PrivateKey.generate()
     policy_hash = hashlib.sha256(b"runner-policy-v1").hexdigest()
 
@@ -509,3 +514,221 @@ def test_nested_procedure_is_not_treated_as_direct_signed_support(harness):
     new = _handoff_receipt(h.s, ctx)
     with pytest.raises(BrainError):
         h.s.authorize_signed_handoff_action(**ctx, **_intent(new))
+
+
+def _renewal_wire(review, now, **overrides):
+    support_hash = hashlib.sha256(canonical(review["support"])).hexdigest()
+    assert review["subject"]["support_sha256"] == support_hash
+    fields = dict(
+        review["subject"],
+        issued_at=now,
+        expires_at=now + 60,
+        success=True,
+        nonce=secrets.token_hex(16),
+    )
+    return canonical(dict(fields, **overrides))
+
+
+def test_explicit_renewal_covers_every_expired_proof_and_only_one_action(
+    harness, monkeypatch, tmp_path
+):
+    h = harness
+    ctx, _, ids = critical_fixture(h)
+    now = int(time.time()) + 100
+    monkeypatch.setattr(time, "time", lambda: now)
+    receipt = _handoff_receipt(h.s, ctx)
+    args = dict(**ctx, **_intent(receipt))
+    review = h.s.prepare_signed_handoff_renewal(**args)
+    assert "steps" not in review and [
+        p["outcome_id"] for p in review["support"]
+    ] == sorted(ids)
+    for fields in (
+        {"support_sha256": "0" * 64},
+        {"success": False},
+        {"expires_at": now},
+        {"receipt_id": "other"},
+        {"run_sha256": "0" * 64},
+    ):
+        wire = _renewal_wire(review, now, **fields)
+        with pytest.raises(BrainError):
+            h.s.authorize_renewed_handoff_action(
+                **args, envelope=wire, signature=h.key.sign(wire)
+            )
+    wire = _renewal_wire(review, now)
+    signed = dict(envelope=wire, signature=h.key.sign(wire))
+    with pytest.raises(BrainError):
+        h.s.authorize_signed_handoff_action(**args)
+    decision = h.s.authorize_renewed_handoff_action(**args, **signed)
+    assert decision["outcome_ids"] == sorted(ids) and decision["steps"] == [
+        "Check orchard"
+    ]
+    assert decision["renewal"]["envelope"] == json.loads(wire)
+    reopened = BrainService(tmp_path)
+    try:
+        h.configure(reopened)
+        with pytest.raises(BrainError):
+            reopened.authorize_renewed_handoff_action(**args, **signed)
+        new = _handoff_receipt(reopened, ctx)
+        with pytest.raises(BrainError):
+            reopened.authorize_renewed_handoff_action(**ctx, **_intent(new), **signed)
+        next_args = dict(**ctx, **_intent(new))
+        next_review = reopened.prepare_signed_handoff_renewal(**next_args)
+        reused = _renewal_wire(next_review, now, nonce=json.loads(wire)["nonce"])
+        with pytest.raises(BrainError):
+            reopened.authorize_renewed_handoff_action(
+                **next_args, envelope=reused, signature=h.key.sign(reused)
+            )
+        fresh = _renewal_wire(next_review, now)
+        assert reopened.authorize_renewed_handoff_action(
+            **next_args, envelope=fresh, signature=h.key.sign(fresh)
+        )["steps"]
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("middle", ["manual", "callback"])
+def test_renewal_cannot_select_only_signed_members(harness, middle):
+    h = harness
+    ctx, receipt, _ = critical_fixture(h, ("signed", middle, "signed"))
+    with pytest.raises(BrainError):
+        h.s.prepare_signed_handoff_renewal(**ctx, **_intent(receipt))
+
+
+def test_rotation_requires_explicit_historical_pin_and_current_signature(harness):
+    h = harness
+    ctx, receipt, _ = critical_fixture(h)
+    args = dict(**ctx, **_intent(receipt))
+    new_key = h.ed.Ed25519PrivateKey.generate()
+
+    def policy(key):
+        return SignedOutcomePolicy(
+            tenant_id="tenant-A",
+            brain_id=h.brain,
+            signer_id="result-runner",
+            policy_sha256=hashlib.sha256(b"runner-policy-v1").hexdigest(),
+            public_key=key.public_key().public_bytes_raw(),
+        )
+
+    h.s.configure_signed_outcomes(policy(new_key))
+    with pytest.raises(BrainError):
+        h.s.prepare_signed_handoff_renewal(**args)
+    h.s.configure_signed_outcomes(policy(new_key), renewal_history=(policy(h.key),))
+    review = h.s.prepare_signed_handoff_renewal(**args)
+    wire = _renewal_wire(review, int(time.time()))
+    with pytest.raises(BrainError):
+        h.s.authorize_renewed_handoff_action(
+            **args, envelope=wire, signature=h.key.sign(wire)
+        )
+    with pytest.raises(BrainError):
+        h.s.authorize_signed_handoff_action(**args)
+    assert h.s.authorize_renewed_handoff_action(
+        **args, envelope=wire, signature=new_key.sign(wire)
+    )["steps"]
+
+
+@pytest.fixture
+def authenticated_harness(tmp_path):
+    from wavemind.brain.auth import BrainAuth
+
+    source = tmp_path / "source"
+    with closing(BrainAuth(source)) as auth:
+        owner = auth.authenticate(auth.bootstrap_owner())
+        with closing(BrainService(source, bootstrap_owner=owner.identity)) as service:
+            brain = service.create_brain(principal=owner, title="Operations")["id"]
+            token = auth.issue_agent(
+                principal=owner,
+                brain_ids=[brain],
+                operations=["read", "record_outcome"],
+                label="source-reporter",
+            )
+            cid = import_text(service, owner, brain)["citations"][0]["id"]
+            service.propose_claims(
+                principal=owner,
+                brain_id=brain,
+                claims=[
+                    dict(
+                        id="goal",
+                        kind="goal",
+                        key="orchard",
+                        content="Check the orchard.",
+                        citation_ids=[cid],
+                    )
+                ],
+            )
+            service.review_claims(
+                principal=owner, brain_id=brain, claim_ids=["goal"], action="approve"
+            )
+            yield _harness(service, owner, auth.authenticate(token["token"]), brain)
+
+
+def test_new_bootstrap_owner_cannot_renew_or_dispatch_archived_owner_history(
+    authenticated_harness, tmp_path
+):
+    from wavemind.brain.auth import BrainAuth
+
+    h = authenticated_harness
+    critical_fixture(h)
+    target = tmp_path / "different-owner"
+    auth = BrainAuth(target)
+    try:
+        recovery = auth.authenticate(auth.bootstrap_owner())
+    finally:
+        auth.close()
+    assert recovery.identity != h.owner.identity
+    h.s.set_member(
+        principal=h.owner, brain_id=h.brain, identity=recovery.identity, role="owner"
+    )
+    archive = tmp_path / "different-owner.wmb"
+    h.s.backup_brain(principal=h.owner, brain_id=h.brain, destination=archive)
+    restored = BrainService(target, bootstrap_owner=recovery.identity)
+    try:
+        result = restored.restore_brain(
+            principal=recovery, archive=archive, current_state_dir=h.s.store.path.parent
+        )
+        assert result["current_history_verified"] is True
+        h.configure(restored)
+        ctx = dict(principal=recovery, brain_id=h.brain)
+        args = dict(**ctx, **_intent(_handoff_receipt(restored, ctx)))
+        for check in (
+            restored.authorize_signed_handoff_action,
+            restored.prepare_signed_handoff_renewal,
+        ):
+            with pytest.raises(BrainError, match="Resource not found"):
+                check(**args)
+        with pytest.raises(BrainError, match="Resource not found"):
+            restored.authorize_renewed_handoff_action(
+                **args, envelope=b"{}", signature=h.key.sign(b"{}")
+            )
+    finally:
+        restored.close()
+
+
+@pytest.mark.parametrize("change", ["revoked", "failed", "manual"])
+def test_renewal_rechecks_live_support_after_external_review(harness, change):
+    h = harness
+    ctx, receipt, ids = critical_fixture(h)
+    args = dict(**ctx, **_intent(receipt))
+    review = h.s.prepare_signed_handoff_renewal(**args)
+    wire = _renewal_wire(review, int(time.time()))
+    if change == "revoked":
+        cid = h.s.review_experience(principal=h.owner, brain_id=h.brain)["outcomes"][
+            -1
+        ]["evidence_citation_ids"][0]
+        c = h.s.read_citation(principal=h.owner, brain_id=h.brain, citation_id=cid)
+        h.s.change_source(
+            principal=h.owner,
+            brain_id=h.brain,
+            source_id=c["source_id"],
+            action="revoke",
+        )
+    else:
+        body, different = h.prepare(success=False)
+        if change == "failed":
+            h.submit(body, different)
+        else:
+            h.s.verify_outcome(**different, success=True)
+        h.s.drain_outbox()
+    with pytest.raises(BrainError):
+        h.s.authorize_renewed_handoff_action(
+            **args, envelope=wire, signature=h.key.sign(wire)
+        )

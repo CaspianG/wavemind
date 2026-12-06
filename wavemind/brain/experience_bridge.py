@@ -77,6 +77,7 @@ class ExperienceBridge:
         self.private = PrivateRuntime(state_dir)
         self.verifiers = {}
         self._signed_policies = {}
+        self._renewal_history = {}
 
     def _outcome(self, conn, principal, brain_id, outcome_id):
         require_access(conn, principal, brain_id, "read")
@@ -200,12 +201,42 @@ class ExperienceBridge:
             raise invalid()
         self.verifiers[verifier_id] = (source.value, callback)
 
-    def configure_signed_outcomes(self, policy):
+    def configure_signed_outcomes(self, policy, *, renewal_history=()):
         if type(policy) is not attestations.SignedOutcomePolicy:
             raise ValueError("Expected a signed outcome trust policy.")
+        if type(renewal_history) not in (tuple, list) or len(renewal_history) > 8:
+            raise ValueError("Expected at most eight historical renewal pins.")
+        history = tuple(renewal_history)
+        if (
+            any(
+                type(p) is not attestations.SignedOutcomePolicy
+                or (p.tenant_id, p.brain_id, p.policy_sha256)
+                != (policy.tenant_id, policy.brain_id, policy.policy_sha256)
+                for p in history
+            )
+            or len({p.public_key for p in (policy, *history)}) != len(history) + 1
+        ):
+            raise ValueError(
+                "Historical pins must be distinct and match the active policy scope."
+            )
         # Serialize local pin replacement with admission and consumption snapshots.
         with self.store.transaction():
             self._signed_policies[policy.brain_id] = policy
+            self._renewal_history[policy.brain_id] = history
+
+    def check_handoff_renewal(self, *, signed, principal, brain_id, **intent):
+        with self.store.transaction(write=signed is not None) as conn:
+            require_access(conn, principal, brain_id, "record_outcome")
+            return attestations.renew_action(
+                self,
+                conn,
+                self._signed_policies.get(brain_id),
+                history=self._renewal_history.get(brain_id, ()),
+                signed=signed,
+                principal=principal,
+                brain_id=brain_id,
+                **intent,
+            )
 
     def authorize_signed_handoff_action(
         self, *, principal, brain_id, receipt_id, expected_run_id, expected_procedure_id

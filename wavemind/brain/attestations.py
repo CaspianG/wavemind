@@ -16,9 +16,11 @@ from .experience_records import (
     origins_for,
 )
 from .models import BrainError, Principal
+from .store import record_change
 
 
 SCHEMA = "wavemind.brain.signed-outcome.v1"
+RENEWAL_SCHEMA = "wavemind.brain.signed-action-renewal.v1"
 MAX_ENVELOPE_BYTES = 4096
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -100,7 +102,9 @@ def outcome_subject(*, packet, receipt, outcome_id, report, evidence):
     }
 
 
-def _verify_detached(policy, *, subject, envelope, signature, earliest, now):
+def _verify_detached(
+    policy, *, subject, envelope, signature, earliest, now, schema=SCHEMA
+):
     """Accept only the unique canonical representation of the expected flat object."""
     from cryptography.exceptions import InvalidSignature
 
@@ -126,7 +130,7 @@ def _verify_detached(policy, *, subject, envelope, signature, earliest, now):
             raise rejected()
         expected = {
             **subject,
-            "schema": SCHEMA,
+            "schema": schema,
             "signer_id": policy.signer_id,
             "tenant_id": policy.tenant_id,
             "policy_sha256": policy.policy_sha256,
@@ -200,7 +204,9 @@ def _require_current_evidence(conn, brain_id, evidence):
             raise rejected()
 
 
-def _check_support(bridge, conn, policy, principal, brain_id, oid, now):
+def _check_support(
+    bridge, conn, policy, principal, brain_id, oid, now, renewal_history
+):
     from .experience_bridge import citations
 
     row, data = bridge._outcome(conn, principal, brain_id, oid)
@@ -212,7 +218,6 @@ def _check_support(bridge, conn, policy, principal, brain_id, oid, now):
         or verification.get("mode") != "signed_attestation"
         or verification.get("success") is not True
         or verification.get("source") != "tool"
-        or verification.get("verifier") != policy.signer_id
     ):
         raise rejected()
     receipt, packet, parents = historical_receipt(
@@ -227,6 +232,20 @@ def _check_support(bridge, conn, policy, principal, brain_id, oid, now):
     ):
         raise rejected()
     try:
+        proof = verification["attestation"]
+        pins = (policy, *(renewal_history or ()))
+        historical = next(
+            (
+                pin
+                for pin in pins
+                if verification["verifier"] == pin.signer_id
+                and proof["public_key_sha256"]
+                == hashlib.sha256(pin.public_key).hexdigest()
+            ),
+            None,
+        )
+        if historical is None or historical.signer_id in reporter_and_actor:
+            raise rejected()
         submitter = Principal(**data["_verifier_principal"])
         if submitter.identity != row["verifier_id"]:
             raise rejected()
@@ -243,7 +262,6 @@ def _check_support(bridge, conn, policy, principal, brain_id, oid, now):
         }:
             raise rejected()
         _require_current_evidence(conn, brain_id, evidence)
-        proof = verification["attestation"]
         wire = encode(proof["envelope"]).encode()
         sig = proof["signature_hex"]
         accepted = proof["accepted_at"]
@@ -255,7 +273,7 @@ def _check_support(bridge, conn, policy, principal, brain_id, oid, now):
         ):
             raise rejected()
         checked = _verify_detached(
-            policy,
+            historical,
             subject=outcome_subject(
                 packet=packet,
                 receipt=receipt,
@@ -272,15 +290,18 @@ def _check_support(bridge, conn, policy, principal, brain_id, oid, now):
         if (
             proof != checked
             or envelope["success"] is not True
-            or not envelope["issued_at"] <= now < envelope["expires_at"]
+            or (
+                renewal_history is None
+                and not envelope["issued_at"] <= now < envelope["expires_at"]
+            )
         ):
             raise rejected()
         keys = [
             digest(
                 [
                     "signed-outcome-nonce-v1",
-                    policy.tenant_id,
-                    policy.signer_id,
+                    historical.tenant_id,
+                    historical.signer_id,
                     envelope["nonce"],
                 ]
             ),
@@ -296,12 +317,12 @@ def _check_support(bridge, conn, policy, principal, brain_id, oid, now):
         ).fetchone()[0]
         if owned != len(set(keys)):
             raise rejected()
-        return data["procedure"], envelope["expires_at"]
+        return data["procedure"], checked
     except (KeyError, TypeError, ValueError, RecursionError):
         raise rejected() from None
 
 
-def authorize_action(
+def _review_action(
     bridge,
     conn,
     policy,
@@ -311,6 +332,7 @@ def authorize_action(
     receipt_id,
     expected_run_id,
     expected_procedure_id,
+    renewal_history=None,
 ):
     """Rebuild a signed-only dispatch decision, never promote a generic packet label."""
     from .context import validate_persisted_packet
@@ -325,6 +347,7 @@ def authorize_action(
     pid = receipt.get("procedure_id")
     if (
         policy is None
+        or (renewal_history is not None and policy.signer_id == principal.identity)
         or type(pid) is not str
         or type(expected_procedure_id) is not str
         or pid != expected_procedure_id
@@ -391,18 +414,22 @@ def authorize_action(
         raise rejected()
     steps = None
     deadline = packet["expires_at"]
+    support = []
     for oid in sorted(ids):
-        reported, expires = _check_support(
-            bridge, conn, policy, principal, brain_id, oid, now
+        reported, proof = _check_support(
+            bridge, conn, policy, principal, brain_id, oid, now, renewal_history
         )
         if not reported or (steps is not None and steps != reported):
             raise rejected()
         steps = reported
-        deadline = min(deadline, expires)
+        if renewal_history is None:
+            deadline = min(deadline, proof["envelope"]["expires_at"])
+        else:
+            support.append({"outcome_id": oid, "proof": proof})
     reported_content = "Reported steps: " + " -> ".join(steps)
     if time.time() >= deadline or selected["content"] != reported_content:
         raise rejected()
-    return dict(
+    decision = dict(
         schema="wavemind.brain.signed-action-check.v1",
         tenant_id=policy.tenant_id,
         brain_id=brain_id,
@@ -415,3 +442,78 @@ def authorize_action(
         signer_id=policy.signer_id,
         policy_sha256=policy.policy_sha256,
     )
+    return decision, support, receipt, deadline
+
+
+def authorize_action(bridge, conn, policy, **intent):
+    decision, _, _, _ = _review_action(
+        bridge, conn, policy, renewal_history=None, **intent
+    )
+    return decision
+
+
+def renew_action(bridge, conn, policy, *, history, signed, **intent):
+    """Prepare a non-authorizing manifest or consume a newly signed whole-set decision."""
+    decision, support, receipt, deadline = _review_action(
+        bridge, conn, policy, renewal_history=history, **intent
+    )
+    subject = {
+        "schema": RENEWAL_SCHEMA,
+        "tenant_id": policy.tenant_id,
+        "brain_id": policy.brain_id,
+        "signer_id": policy.signer_id,
+        "policy_sha256": policy.policy_sha256,
+        "receipt_id": receipt["id"],
+        "receipt_sha256": digest(receipt),
+        "run_sha256": digest(receipt["run_id"]),
+        "procedure_id": receipt["procedure_id"],
+        "support_sha256": digest(support),
+    }
+    if signed is None:
+        return {
+            "schema": "wavemind.brain.renewal-review.v1",
+            "subject": subject,
+            "support": support,
+        }
+
+    created = conn.execute(
+        "SELECT created_at FROM receipts WHERE brain_id=? AND id=?",
+        (policy.brain_id, receipt["id"]),
+    ).fetchone()[0]
+    proof = _verify_detached(
+        policy,
+        schema=RENEWAL_SCHEMA,
+        subject=subject,
+        envelope=signed[0],
+        signature=signed[1],
+        earliest=created,
+        now=time.time(),
+    )
+    body = proof["envelope"]
+    if body["success"] is not True or time.time() >= min(deadline, body["expires_at"]):
+        raise rejected()
+    # Separate replay domain from original outcome admission. Both reservations
+    # roll back together on conflict; never update an immutable historical proof.
+    for key in (
+        digest(["renewal-receipt-v1", receipt["id"]]),
+        digest(["renewal-nonce-v1", policy.tenant_id, policy.signer_id, body["nonce"]]),
+    ):
+        inserted = conn.execute(
+            "INSERT INTO brain_experience_evidence (brain_id,key,outcome_id) VALUES (?,?,?) "
+            "ON CONFLICT(brain_id,key) DO NOTHING",
+            (policy.brain_id, key, support[0]["outcome_id"]),
+        )
+        if inserted.rowcount != 1:
+            raise rejected()
+    record_change(
+        conn,
+        brain_id=policy.brain_id,
+        kind="signed_action_renewed",
+        record_id=receipt["id"],
+        increment=False,
+    )
+    return {
+        **decision,
+        "schema": "wavemind.brain.renewed-action-check.v1",
+        "renewal": proof,
+    }

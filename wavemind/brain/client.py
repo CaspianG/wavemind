@@ -155,13 +155,27 @@ class SuccessorClient:
             conn.close()
         raise ClientError("D1 transport or JSON failure.")
 
-    def _packet(self, packet):
+    def _packet(self, packet, *, allow_pending=False):
         if (
             packet.get("schema") != "wavemind.brain_context.v1"
             or packet.get("brain_id") != self._brain
             or "project_id" not in packet
-            or packet["project_id"] != self._project
         ):
+            raise ClientError("Packet does not match the selected scope.")
+        if _field(packet, "coverage", dict).get("status") == "pending":
+            # D1 deliberately clears the project and all actionable material
+            # for a Brain-wide pending gate. This is diagnostic, not authority.
+            if (
+                not allow_pending
+                or packet["project_id"] is not None
+                or "context_pending_no_action" not in _field(packet, "warnings", list)
+                or any(
+                    _field(packet, key, list)
+                    for key in ("claims", "citations", "experiences", "conflicts")
+                )
+            ):
+                raise ClientError("Invalid pending context packet.")
+        elif packet["project_id"] != self._project:
             raise ClientError("Packet does not match the selected scope.")
         _id(packet.get("id"))
         return packet
@@ -176,7 +190,8 @@ class SuccessorClient:
                     project_id=self._project,
                     max_bytes=_budget(max_bytes),
                 ),
-            )
+            ),
+            allow_pending=True,
         )
 
     def access(self, packet_id):

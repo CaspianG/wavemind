@@ -57,6 +57,10 @@ rerun the entire helper as an automatic retry: it resumes to a **new packet**.
 - `brain.context(question)` builds a new scoped context. `brain.access(packet_id)`
   asks D1 to validate and return the persisted packet; it never trusts a cached
   copy. Issuing a receipt rechecks the packet, project and procedure binding.
+- When D1 marks the whole Brain pending, even a project-scoped context has a
+  null project and no claims, citations, experiences or conflicts. Discovery
+  returns no matches and the `context_pending_no_action` warning. This diagnostic
+  packet is not an unscoped fallback and cannot be validated for action.
 - `discover` uses current context and the existing handoff-prepare route. Empty
   matches do not authorize improvising. Inspect `coverage`, `warnings` and
   `unknowns`; the SDK never supplies an alternative procedure.

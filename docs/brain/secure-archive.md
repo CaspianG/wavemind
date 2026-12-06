@@ -23,10 +23,14 @@ Keep backups in a trusted, access-controlled repository.
   service account and trusted administrators. The tool does not verify volume
   encryption or Windows ACLs. Protect the restore profile, OS temp/swap and
   crash dumps as appropriate. Do not allow untrusted writers in selected paths.
-- Use an existing local output directory outside the Brain profile. Only
-  ciphertext is staged beside the final archive. POSIX publication requires a
-  filesystem supporting hard links; an unsupported filesystem fails closed.
-  Allow space for several archive-sized files on scratch and the restore volume.
+- Use an existing local output directory outside the Brain profile. By default
+  the unpublished ciphertext stays in private scratch. If the destination is
+  on another filesystem, supply `--ciphertext-stage-dir`: an existing private
+  directory **on the destination filesystem**, with the same ownership/mode
+  or Windows ACL protections as scratch. Only ciphertext goes there. Never use
+  an archive pickup/sync folder for private staging. There is no cross-volume
+  copy fallback. POSIX publication requires hard-link and directory-fsync
+  support. Allow space for plaintext snapshots and a complete ciphertext.
 - On the recovery host, use `age-keygen -pq=false -o /keys/brain-recovery.agekey`
   with age 1.4 (on older releases that default to X25519, omit `-pq=false`) **with a
   new path** in protected storage. Obtain its public recipient with
@@ -54,10 +58,19 @@ The Brain token is separate: the usual human owner, read/export and access
 checks still apply. The snapshot retains the normal private-experience selection,
 revocation scrubbing and warnings. It does not copy memberships or live auth.
 The selected destination must not exist; a concurrent creator wins without
-being overwritten. Schedule large backups during a quiet period: final
-encryption/publication holds the Brain write lock. The age subprocess has a
-15-minute timeout. Retry `snapshot_changed`
-with a new attempt; the authority changed between staging and publication.
+being overwritten. Brain takes its normal lock to build the authoritative
+snapshot; encryption and ciphertext file sync then run without a database
+writer lock. Immediately before publication, the wrapper checks the original
+credential, current owner permissions and snapshot versions, including any
+linked private database. A concurrent change can conservatively abort a
+backup even when it affected a different Brain. Retry `snapshot_changed` with
+a fresh snapshot; revoked credentials cannot publish. The age timeout is 15 minutes.
+
+On POSIX the completed file is hard-linked under the new name and the destination
+directory is synced before success. If that sync fails, `archive_durability_unknown`
+means the file is visible but its name may not survive power loss: inspect it;
+the wrapper does not remove or overwrite it. Windows uses a same-volume
+write-through move without replacement or copy fallback, not POSIX directory fsync.
 
 ## Restore and Verify
 
@@ -91,8 +104,8 @@ future backups does not revoke access to old ciphertext.
 
 Temporary directories are removed on success and handled exceptions. Unlinking
 is **not secure erasure**. After a kill, power loss or cleanup error, inspect the
-protected scratch root for this operation's `wmb-secure-*` directory and the
-output parent for `.wmb-seal-*` ciphertext staging. Remove only confirmed
+protected scratch root and any separate ciphertext staging root for this
+operation's `wmb-secure-*` directories. Remove only confirmed
 abandoned operation directories; do not delete live database files or restore
 markers. Follow normal Brain recovery for an interrupted installation.
 

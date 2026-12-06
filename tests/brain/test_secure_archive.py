@@ -1,12 +1,17 @@
 """Transport failure tests and an optional, real age CLI recovery drill."""
 
 import json
+import os
+import stat
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Event
 
 import pytest
 
@@ -139,7 +144,7 @@ def test_backup_does_not_publish_or_overwrite_on_failure(
     monkeypatch.setenv("WAVEMIND_BRAIN_TOKEN", "should-not-reach-child")
 
     def run(argv, *, stdin, stdout, env, **kwargs):
-        assert failure in {"age", "racing", "timeout"}
+        assert failure in {"age", "racing", "timeout", "revoked"}
         assert argv == ["age", "--encrypt", "--recipient", RECIPIENT]
         assert not kwargs.get("shell") and "WAVEMIND_BRAIN_TOKEN" not in env
         assert Path(stdin.name).is_relative_to(scratch) and stdin.read(2) == b"PK"
@@ -174,6 +179,183 @@ def test_backup_does_not_publish_or_overwrite_on_failure(
         before.add(dest)
     assert set(dest.parent.iterdir()) == before
     assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("mutation", "code"),
+    [
+        ("source", "snapshot_changed"),
+        ("membership", "not_found"),
+        ("credential", "unauthenticated"),
+    ],
+)
+def test_writer_can_revoke_while_ciphertext_is_private(
+    paths, monkeypatch, capsys, mutation, code
+):
+    from wavemind.brain import secure_archive as secure
+
+    profile, key, bid, scratch, old_dest = paths
+    delivery = old_dest.parent / "delivery"
+    delivery.mkdir()
+    dest = delivery / old_dest.name
+    entered, finish = Event(), Event()
+
+    def seal(argv, source, output, directory):
+        output.write(HEADER + b"finished but not admitted")
+        output.flush()
+        entered.set()
+        assert finish.wait(10)
+
+    monkeypatch.setattr(secure, "_find_age", lambda: "age")
+    monkeypatch.setattr(secure, "_age", seal)
+    with closing(BrainAuth(profile)) as auth, closing(BrainService(profile)) as writer:
+        token = key.read_text()
+        owner = auth.authenticate(token)
+        sid = writer.list_sources(principal=owner, brain_id=bid)[0]["id"]
+        writer.set_member(
+            principal=owner, brain_id=bid, identity="backup-owner", role="owner"
+        )
+        writer.store._conn.execute("PRAGMA busy_timeout=500")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(secure.main, backup_args((*paths[:4], dest)))
+            try:
+                assert entered.wait(10)
+                if mutation == "source":
+                    writer.change_source(
+                        principal=owner, brain_id=bid, source_id=sid, action="revoke"
+                    )
+                elif mutation == "membership":
+                    writer.set_member(
+                        principal=owner,
+                        brain_id=bid,
+                        identity=owner.identity,
+                        role="reader",
+                    )
+                else:
+                    auth.revoke_token(principal=owner, token_id=auth.token_id(token))
+                assert not list(delivery.iterdir())
+                assert any(
+                    f.is_file() and f.read_bytes().startswith(HEADER)
+                    for f in scratch.rglob("*")
+                )
+            finally:
+                finish.set()
+            assert job.result(10) == 2
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == code
+    assert not list(delivery.iterdir()) and not list(scratch.iterdir())
+
+
+def test_missing_private_ciphertext_stage_is_not_created(paths, monkeypatch, capsys):
+    from wavemind.brain import secure_archive as secure
+
+    missing = paths[3] / "missing"
+    monkeypatch.setattr(secure, "_find_age", lambda: "age")
+    monkeypatch.setattr(secure, "_age", lambda *a: pytest.fail("launched age"))
+    assert (
+        secure.main([*backup_args(paths), "--ciphertext-stage-dir", str(missing)]) == 2
+    )
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "unsafe_scratch"
+    assert not missing.exists() and not paths[4].exists()
+
+
+@pytest.mark.parametrize("change_private", [False, True])
+def test_linked_private_snapshot_at_publication(
+    paths, monkeypatch, capsys, change_private
+):
+    from wavemind.brain import secure_archive as secure
+    from .test_portability import import_text, verified_runs
+
+    profile, key, bid, scratch, dest = paths
+    with closing(BrainAuth(profile)) as auth, closing(BrainService(profile)) as service:
+        owner = auth.authenticate(key.read_text())
+        cid = import_text(service, owner, bid)["citations"][0]["id"]
+        service.propose_claims(
+            principal=owner,
+            brain_id=bid,
+            claims=[
+                dict(
+                    id="inspection",
+                    kind="goal",
+                    key="orchard",
+                    content="Inspect the orchard",
+                    citation_ids=[cid],
+                )
+            ],
+        )
+        service.review_claims(
+            principal=owner, brain_id=bid, claim_ids=["inspection"], action="approve"
+        )
+        verified_runs(service, owner, bid, count=1)
+        private_path = service.experience.private.path
+    stage = dest.parent / "private-ciphertext-stage"
+    stage.mkdir(mode=0o700)
+
+    def seal(argv, source, output, directory):
+        assert Path(output.name).is_relative_to(stage) and Path(
+            source.name
+        ).is_relative_to(scratch)
+        assert not dest.exists()
+        if change_private:
+            with closing(sqlite3.connect(private_path, timeout=0.5)) as writer, writer:
+                assert writer.execute(
+                    "UPDATE experience_records SET content='fixture changed'"
+                ).rowcount
+        output.write(HEADER + b"test ciphertext")
+
+    monkeypatch.setattr(secure, "_find_age", lambda: "age")
+    monkeypatch.setattr(secure, "_age", seal)
+    rc = secure.main([*backup_args(paths), "--ciphertext-stage-dir", str(stage)])
+    if change_private:
+        assert rc == 2 and not dest.exists()
+        assert (
+            json.loads(capsys.readouterr().err)["error"]["code"] == "snapshot_changed"
+        )
+    else:
+        assert rc == 0 and dest.read_bytes() == HEADER + b"test ciphertext"
+        assert json.loads(capsys.readouterr().out)["private_state"] == "included"
+    assert not list(stage.iterdir()) and not list(scratch.iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes and fsync")
+def test_public_stage_refused_and_directory_sync_error_preserves_archive(
+    paths, monkeypatch, capsys
+):
+    from wavemind.brain import secure_archive as secure
+
+    stage = paths[4].parent / "stage"
+    stage.mkdir()
+    stage.chmod(0o755)
+    monkeypatch.setattr(secure, "_find_age", lambda: "age")
+
+    def seal(argv, source, output, scratch):
+        assert Path(output.name).is_relative_to(stage)
+        assert os.fstat(output.fileno()).st_mode & 0o077 == 0
+        output.write(HEADER + b"sealed")
+
+    monkeypatch.setattr(secure, "_age", seal)
+    args = [*backup_args(paths), "--ciphertext-stage-dir", str(stage)]
+    assert secure.main(args) == 2
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "unsafe_scratch"
+    assert not paths[4].exists()
+    stage.chmod(0o700)
+    fsync = os.fsync
+
+    def fail_directory(fd):
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            assert os.path.samestat(info, paths[4].parent.stat())
+            assert paths[4].read_bytes() == HEADER + b"sealed"
+            raise OSError("directory flush failed")
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_directory)
+    assert secure.main(args) == 2
+    assert (
+        json.loads(capsys.readouterr().err)["error"]["code"]
+        == "archive_durability_unknown"
+    )
+    assert paths[4].read_bytes() == HEADER + b"sealed"
+    assert not list(stage.iterdir()) and not list(paths[3].iterdir())
 
 
 def test_age_partial_decryption_never_reaches_restore(
@@ -335,7 +517,11 @@ def test_real_age_portable_recovery(paths, tmp_path, identity_directory):
     def fresh(name):
         identity = identity_directory / name
         help_result = execute([keygen, "--help"])
-        key_type = ["-pq=false"] if b"-pq=false" in help_result.stdout + help_result.stderr else []
+        key_type = (
+            ["-pq=false"]
+            if b"-pq=false" in help_result.stdout + help_result.stderr
+            else []
+        )
         execute([keygen, *key_type, "-o", str(identity)]).check_returncode()
         public = execute([keygen, "-y", str(identity)])
         public.check_returncode()

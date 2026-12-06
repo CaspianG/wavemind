@@ -200,6 +200,74 @@ def test_model_replacement_on_live_loopback(tmp_path, monkeypatch):
         auth.close()
 
 
+def test_project_pending_is_live_no_action_context(tmp_path):
+    from wavemind.brain.client import ClientError, SuccessorClient
+    from wavemind.brain.sources import mark_context_pending
+
+    auth = BrainAuth(tmp_path)
+    token = auth.bootstrap_owner()
+    owner = auth.authenticate(token)
+    service = BrainService(tmp_path, bootstrap_owner=owner.identity)
+    try:
+        bid = service.create_brain(principal=owner, title="Pending")["id"]
+        with service.store.transaction(write=True) as conn:
+            mark_context_pending(conn, brain_id=bid, reason="test")
+        with loopback(service, auth) as port:
+            client = SuccessorClient(
+                brain_id=bid, token=token, project_id="selected", port=port
+            )
+            packet = client.context("What is known?")
+            assert (
+                packet["project_id"] is None
+                and packet["coverage"]["status"] == "pending"
+            )
+            found = client.discover("What is known?")
+            assert (
+                found["matches"] == []
+                and "context_pending_no_action" in found["warnings"]
+            )
+            with pytest.raises(ClientError) as err:
+                client.access(packet["id"])
+            assert err.value.status == 422
+    finally:
+        service.close()
+        auth.close()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"claims": [{"private": "do not return"}]},
+        {"project_id": "unselected"},
+        {"brain_id": "e" * 32},
+        {"warnings": []},
+        {"coverage": {"status": "partial"}},
+    ],
+)
+def test_pending_never_waives_scope_for_usable_content(monkeypatch, changes):
+    from wavemind.brain.client import ClientError, SuccessorClient
+
+    client = SuccessorClient(brain_id="f" * 32, token="a" * 43, project_id="selected")
+    pending = dict(
+        schema="wavemind.brain_context.v1",
+        id="a" * 32,
+        brain_id="f" * 32,
+        project_id=None,
+        coverage={"status": "pending"},
+        warnings=["context_pending_no_action"],
+        claims=[],
+        citations=[],
+        experiences=[],
+        conflicts=[],
+    )
+    monkeypatch.setattr(SuccessorClient, "_post", lambda *a: {**pending, **changes})
+    with pytest.raises(ClientError):
+        client.context("query")
+    monkeypatch.setattr(SuccessorClient, "_post", lambda *a: pending)
+    with pytest.raises(ClientError):
+        client.access(pending["id"])
+
+
 class WireSocket:
     """Feed http.client a response without creating another HTTP service."""
 
