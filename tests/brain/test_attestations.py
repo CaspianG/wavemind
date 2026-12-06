@@ -324,3 +324,188 @@ def test_live_procedure_from_signed_runs_still_respects_revocation(harness):
         principal=h.owner, brain_id=h.brain, source_id=c["source_id"], readers=[]
     )
     assert h.s.build_context(**query)["experiences"] == []
+
+
+def critical_fixture(h, modes=("signed", "signed", "signed")):
+    h.configure()
+    h.s.register_outcome_verifier(
+        verifier_id="generic", source="test", callback=lambda ctx: True
+    )
+    supporting = []
+    for mode in modes:
+        body, args = h.prepare()
+        if mode == "signed":
+            h.submit(body, args)
+        elif mode == "manual":
+            h.s.verify_outcome(**args, success=True)
+        else:
+            h.s.verify_outcome_with(**args, verifier_id="generic")
+        supporting.append(args["outcome_id"])
+        h.s.drain_outbox()
+    ctx = dict(principal=h.agent, brain_id=h.brain)
+    return ctx, _handoff_receipt(h.s, ctx), supporting
+
+
+def _handoff_receipt(service, ctx):
+    packet = service.build_context(**ctx, question="orchard")
+    pid = packet["experiences"][0]["id"]
+    ref = service.prepare_handoff(**ctx, packet_id=packet["id"], procedure_id=pid)
+    resumed = service.resume_handoff(**ctx, reference=ref, question="orchard")
+    return service.begin_handoff_action(
+        **ctx, packet_id=resumed["packet_id"], procedure_id=pid, run_id="deploy-1"
+    )
+
+
+def _intent(receipt):
+    return dict(
+        receipt_id=receipt["id"],
+        expected_run_id=receipt["run_id"],
+        expected_procedure_id=receipt["procedure_id"],
+    )
+
+
+def test_critical_action_gate_uses_bound_receipt_current_trust_and_live_rights(
+    harness, tmp_path
+):
+    h = harness
+    ctx, receipt, supporting = critical_fixture(h)
+    args = dict(**ctx, **_intent(receipt))
+    accepted = h.s.authorize_signed_handoff_action(**args)
+    assert accepted["steps"] == ["Check orchard"]
+    assert accepted["receipt_id"] == receipt["id"] and accepted["run_id"] == "deploy-1"
+    assert accepted["outcome_ids"] == sorted(supporting)
+    for field in ("expected_run_id", "expected_procedure_id"):
+        with pytest.raises(BrainError):
+            h.s.authorize_signed_handoff_action(**dict(args, **{field: "different"}))
+    ordinary = h.s.begin_action(
+        **ctx,
+        packet_id=receipt["packet_id"],
+        run_id="deploy-1",
+        action=receipt["action"],
+    )
+    with pytest.raises(BrainError):
+        h.s.authorize_signed_handoff_action(**dict(args, receipt_id=ordinary["id"]))
+    for p in (
+        h.owner,
+        Principal(h.agent.identity, operations={"read"}),
+        Principal(h.agent.identity, source_refs=set()),
+    ):
+        with pytest.raises(BrainError):
+            h.s.authorize_signed_handoff_action(**dict(args, principal=p))
+
+    restarted = BrainService(tmp_path)
+    try:
+        with pytest.raises(BrainError):
+            restarted.authorize_signed_handoff_action(**args)
+        restarted.configure_signed_outcomes(
+            SignedOutcomePolicy(
+                tenant_id="tenant-A",
+                brain_id=h.brain,
+                signer_id="result-runner",
+                policy_sha256=hashlib.sha256(b"runner-policy-v1").hexdigest(),
+                public_key=h.ed.Ed25519PrivateKey.generate()
+                .public_key()
+                .public_bytes_raw(),
+            )
+        )
+        with pytest.raises(BrainError):
+            restarted.authorize_signed_handoff_action(**args)
+        h.configure(restarted)
+        assert restarted.authorize_signed_handoff_action(**args) == accepted
+    finally:
+        restarted.close()
+    cid = h.s.review_experience(principal=h.owner, brain_id=h.brain)["outcomes"][-1][
+        "evidence_citation_ids"
+    ][0]
+    c = h.s.read_citation(principal=h.owner, brain_id=h.brain, citation_id=cid)
+    h.s.change_source(
+        principal=h.owner, brain_id=h.brain, source_id=c["source_id"], action="revoke"
+    )
+    with pytest.raises(BrainError):
+        h.s.authorize_signed_handoff_action(**args)
+
+
+@pytest.mark.parametrize("unsigned", ["manual", "callback"])
+def test_generic_active_procedure_does_not_authorize_critical_action(harness, unsigned):
+    h = harness
+    ctx, receipt, _ = critical_fixture(h, ("signed", unsigned, "signed"))
+    with pytest.raises(BrainError):
+        h.s.authorize_signed_handoff_action(**ctx, **_intent(receipt))
+
+
+@pytest.mark.parametrize("middle", ["signed", "manual"])
+def test_real_restore_rechecks_fresh_handoff_without_importing_trust(
+    harness, tmp_path, middle
+):
+    h = harness
+    ctx, old, supporting = critical_fixture(h, ("signed", middle, "signed"))
+    archive = tmp_path / "signed-history.wmb"
+    owner = dict(principal=h.owner, brain_id=h.brain)
+    h.s.backup_brain(**owner, destination=archive)
+    restored = BrainService(tmp_path / "restored", bootstrap_owner=h.owner.identity)
+    try:
+        restored.restore_brain(
+            principal=h.owner, archive=archive, current_state_dir=h.s.store.path.parent
+        )
+        new = _handoff_receipt(restored, owner)
+        with pytest.raises(BrainError):
+            restored.authorize_signed_handoff_action(**owner, **_intent(new))
+        h.configure(restored)
+        with pytest.raises(BrainError):
+            restored.authorize_signed_handoff_action(**ctx, **_intent(old))
+        if middle == "signed":
+            decision = restored.authorize_signed_handoff_action(**owner, **_intent(new))
+            assert decision["outcome_ids"] == sorted(supporting)
+        else:
+            with pytest.raises(BrainError):
+                restored.authorize_signed_handoff_action(**owner, **_intent(new))
+    finally:
+        restored.close()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("$.verification.attestation.signature_hex", "00" * 64),
+        ("$.summary", "different report"),
+    ],
+)
+def test_critical_gate_authenticates_stored_proof_and_actual_subject(
+    harness, field, value
+):
+    h = harness
+    ctx, receipt, supporting = critical_fixture(h)
+    with h.s.store.transaction(write=True) as conn:
+        conn.execute(
+            "UPDATE outcomes SET payload_json=json_set(payload_json, ?, ?) "
+            "WHERE brain_id=? AND id=?",
+            (field, value, h.brain, supporting[1]),
+        )
+    with pytest.raises(BrainError):
+        h.s.authorize_signed_handoff_action(**ctx, **_intent(receipt))
+
+
+def test_even_fresh_generic_handoff_cannot_extend_signed_dispatch_deadline(
+    harness, monkeypatch
+):
+    h = harness
+    ctx, _, _ = critical_fixture(h)
+    history = h.s.review_experience(principal=h.owner, brain_id=h.brain)["outcomes"]
+    first_expiry = min(
+        o["verification"]["attestation"]["envelope"]["expires_at"] for o in history
+    )
+    monkeypatch.setattr(time, "time", lambda: first_expiry)
+    new = _handoff_receipt(h.s, ctx)
+    with pytest.raises(BrainError):
+        h.s.authorize_signed_handoff_action(**ctx, **_intent(new))
+
+
+def test_nested_procedure_is_not_treated_as_direct_signed_support(harness):
+    h = harness
+    ctx, _, _ = critical_fixture(h)
+    body, args = h.prepare()
+    h.submit(body, args)
+    h.s.drain_outbox()
+    new = _handoff_receipt(h.s, ctx)
+    with pytest.raises(BrainError):
+        h.s.authorize_signed_handoff_action(**ctx, **_intent(new))

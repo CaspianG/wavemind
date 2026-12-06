@@ -27,7 +27,8 @@ Keep backups in a trusted, access-controlled repository.
   ciphertext is staged beside the final archive. POSIX publication requires a
   filesystem supporting hard links; an unsupported filesystem fails closed.
   Allow space for several archive-sized files on scratch and the restore volume.
-- On the recovery host, use `age-keygen -o /keys/brain-recovery.agekey` **with a
+- On the recovery host, use `age-keygen -pq=false -o /keys/brain-recovery.agekey`
+  with age 1.4 (on older releases that default to X25519, omit `-pq=false`) **with a
   new path** in protected storage. Obtain its public recipient with
   `age-keygen -y /keys/brain-recovery.agekey`. Copy only the `age1...` public
   string to the backup host and verify it through a trusted channel. Use native
@@ -54,7 +55,8 @@ checks still apply. The snapshot retains the normal private-experience selection
 revocation scrubbing and warnings. It does not copy memberships or live auth.
 The selected destination must not exist; a concurrent creator wins without
 being overwritten. Schedule large backups during a quiet period: final
-encryption/publication holds the Brain write lock. Retry `snapshot_changed`
+encryption/publication holds the Brain write lock. The age subprocess has a
+15-minute timeout. Retry `snapshot_changed`
 with a new attempt; the authority changed between staging and publication.
 
 ## Restore and Verify

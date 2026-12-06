@@ -203,7 +203,25 @@ class ExperienceBridge:
     def configure_signed_outcomes(self, policy):
         if type(policy) is not attestations.SignedOutcomePolicy:
             raise ValueError("Expected a signed outcome trust policy.")
-        self._signed_policies[policy.brain_id] = policy
+        # Serialize local pin replacement with admission and consumption snapshots.
+        with self.store.transaction():
+            self._signed_policies[policy.brain_id] = policy
+
+    def authorize_signed_handoff_action(
+        self, *, principal, brain_id, receipt_id, expected_run_id, expected_procedure_id
+    ):
+        with self.store.transaction() as conn:
+            require_access(conn, principal, brain_id, "record_outcome")
+            return attestations.authorize_action(
+                self,
+                conn,
+                self._signed_policies.get(brain_id),
+                principal=principal,
+                brain_id=brain_id,
+                receipt_id=receipt_id,
+                expected_run_id=expected_run_id,
+                expected_procedure_id=expected_procedure_id,
+            )
 
     def verify_signed_outcome(
         self,

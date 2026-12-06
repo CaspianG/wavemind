@@ -6,8 +6,16 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from .experience_records import digest, encode, live_basis
-from .models import BrainError
+from .access import require_access
+from .experience_records import (
+    basis_origins,
+    digest,
+    encode,
+    historical_receipt,
+    live_basis,
+    origins_for,
+)
+from .models import BrainError, Principal
 
 
 SCHEMA = "wavemind.brain.signed-outcome.v1"
@@ -15,6 +23,7 @@ MAX_ENVELOPE_BYTES = 4096
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
+MAX_CRITICAL_SUPPORT = 64
 
 
 def rejected():
@@ -163,14 +172,7 @@ def verify_for_outcome(
         )[0]
     ):
         raise rejected()
-    for c in evidence:
-        if not conn.execute(
-            "SELECT 1 FROM source_versions v JOIN sources s ON "
-            "s.brain_id=v.brain_id AND s.id=v.source_id WHERE v.brain_id=? "
-            "AND v.source_id=? AND v.version=? AND v.status='active' AND s.status='active'",
-            (row["brain_id"], c["source_id"], c["version"]),
-        ).fetchone():
-            raise rejected()
+    _require_current_evidence(conn, row["brain_id"], evidence)
     return _verify_detached(
         policy,
         subject=outcome_subject(
@@ -184,4 +186,232 @@ def verify_for_outcome(
         signature=signed[1],
         earliest=row["created_at"],
         now=now,
+    )
+
+
+def _require_current_evidence(conn, brain_id, evidence):
+    for c in evidence:
+        if not conn.execute(
+            "SELECT 1 FROM source_versions v JOIN sources s ON "
+            "s.brain_id=v.brain_id AND s.id=v.source_id WHERE v.brain_id=? "
+            "AND v.source_id=? AND v.version=? AND v.status='active' AND s.status='active'",
+            (brain_id, c["source_id"], c["version"]),
+        ).fetchone():
+            raise rejected()
+
+
+def _check_support(bridge, conn, policy, principal, brain_id, oid, now):
+    from .experience_bridge import citations
+
+    row, data = bridge._outcome(conn, principal, brain_id, oid)
+    verification = data.get("verification")
+    if (
+        row["status"] != "verified"
+        or data["integration_status"] != "completed"
+        or not isinstance(verification, dict)
+        or verification.get("mode") != "signed_attestation"
+        or verification.get("success") is not True
+        or verification.get("source") != "tool"
+        or verification.get("verifier") != policy.signer_id
+    ):
+        raise rejected()
+    receipt, packet, parents = historical_receipt(
+        conn, principal=principal, brain_id=brain_id, receipt_id=row["receipt_id"]
+    )
+    reporter_and_actor = {data["reporter_id"], packet["principal_id"]}
+    if (
+        policy.signer_id in reporter_and_actor
+        or row["verifier_id"] in reporter_and_actor
+        or packet["experiences"]
+        or any(kind in ("outcome", "receipt") for kind, _, _ in parents)
+    ):
+        raise rejected()
+    try:
+        submitter = Principal(**data["_verifier_principal"])
+        if submitter.identity != row["verifier_id"]:
+            raise rejected()
+        support_sources = {
+            sid for _, _, sid in origins_for(conn, brain_id, "outcome", oid)
+        }
+        require_access(conn, submitter, brain_id, "verify_outcome", support_sources)
+        require_access(conn, submitter, brain_id, "read", support_sources)
+        evidence = citations(
+            conn, principal, brain_id, verification["evidence_citation_ids"]
+        )
+        if not evidence or not set(data["evidence_citation_ids"]) <= {
+            c["id"] for c in evidence
+        }:
+            raise rejected()
+        _require_current_evidence(conn, brain_id, evidence)
+        proof = verification["attestation"]
+        wire = encode(proof["envelope"]).encode()
+        sig = proof["signature_hex"]
+        accepted = proof["accepted_at"]
+        if (
+            type(sig) is not str
+            or len(sig) != 128
+            or type(accepted) is not int
+            or not accepted <= data["_verified_at"] <= now
+        ):
+            raise rejected()
+        checked = _verify_detached(
+            policy,
+            subject=outcome_subject(
+                packet=packet,
+                receipt=receipt,
+                outcome_id=oid,
+                report=data,
+                evidence=evidence,
+            ),
+            envelope=wire,
+            signature=bytes.fromhex(sig),
+            earliest=row["created_at"],
+            now=accepted,
+        )
+        envelope = checked["envelope"]
+        if (
+            proof != checked
+            or envelope["success"] is not True
+            or not envelope["issued_at"] <= now < envelope["expires_at"]
+        ):
+            raise rejected()
+        keys = [
+            digest(
+                [
+                    "signed-outcome-nonce-v1",
+                    policy.tenant_id,
+                    policy.signer_id,
+                    envelope["nonce"],
+                ]
+            ),
+            digest(["run", receipt["run_id"]]),
+            digest(["receipt", receipt["id"]]),
+            *(digest(["citation", c["id"]]) for c in evidence),
+            *(digest(["evidence_content", c["text"]]) for c in evidence),
+        ]
+        placeholders = ",".join("?" for _ in keys)
+        owned = conn.execute(
+            f"SELECT count(*) FROM brain_experience_evidence WHERE brain_id=? AND outcome_id=? AND key IN ({placeholders})",
+            (brain_id, oid, *keys),
+        ).fetchone()[0]
+        if owned != len(set(keys)):
+            raise rejected()
+        return data["procedure"], envelope["expires_at"]
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise rejected() from None
+
+
+def authorize_action(
+    bridge,
+    conn,
+    policy,
+    *,
+    principal,
+    brain_id,
+    receipt_id,
+    expected_run_id,
+    expected_procedure_id,
+):
+    """Rebuild a signed-only dispatch decision, never promote a generic packet label."""
+    from .context import validate_persisted_packet
+    from .handoff import select_procedure
+
+    receipt, _, parents = historical_receipt(
+        conn, principal=principal, brain_id=brain_id, receipt_id=receipt_id
+    )
+    packet = validate_persisted_packet(
+        conn, principal=principal, brain_id=brain_id, packet_id=receipt["packet_id"]
+    )
+    pid = receipt.get("procedure_id")
+    if (
+        policy is None
+        or type(pid) is not str
+        or type(expected_procedure_id) is not str
+        or pid != expected_procedure_id
+        or type(expected_run_id) is not str
+        or receipt["run_id"] != expected_run_id
+        or receipt["action"] != "Apply verified procedure " + pid
+        or not packet.get("handoff_anchor")
+        or len(packet["experiences"]) != 1
+    ):
+        raise rejected()
+    selected, _ = select_procedure(packet, pid)
+    anchor = packet["handoff_anchor"]
+    created = conn.execute(
+        "SELECT created_at FROM packets WHERE brain_id=? AND id=?",
+        (brain_id, packet["id"]),
+    ).fetchone()[0]
+    if (
+        anchor != selected.get("anchor_outcome_id")
+        or created != packet["moment"]
+        or any(
+            kind in ("receipt", "outcome")
+            for kind, _, _ in basis_origins(
+                conn, principal=principal, brain_id=brain_id, packet=packet
+            )
+        )
+    ):
+        raise rejected()
+    # Bound proof work before asking the existing compiler for the live procedure.
+    # An anchor selects a namespace; it is not itself the complete support set.
+    direct_ids = {
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT outcome_id FROM brain_experience_links WHERE brain_id=? AND namespace IN "
+            "(SELECT namespace FROM brain_experience_links WHERE brain_id=? AND outcome_id=?) LIMIT ?",
+            (brain_id, brain_id, anchor, MAX_CRITICAL_SUPPORT + 1),
+        )
+    }
+    if not 3 <= len(direct_ids) <= MAX_CRITICAL_SUPPORT or anchor not in direct_ids:
+        raise rejected()
+    now = time.time()
+    candidates = bridge.eligible_experiences(
+        conn,
+        principal,
+        brain_id,
+        packet["question"],
+        now,
+        project_id=packet["project_id"],
+        anchor_outcome_id=anchor,
+    )
+    matches = [c for c in candidates if c["id"] == pid and c["applicable"]]
+    if len(matches) != 1:
+        raise rejected()
+    live = matches[0]
+    if {
+        k: v
+        for k, v in live.items()
+        if k not in ("origins", "transitions", "applicable")
+    } != selected:
+        raise rejected()
+    ids = {oid for kind, oid, _ in live["origins"] if kind == "outcome"}
+    if ids != direct_ids or ids != {
+        oid for kind, oid, _ in parents if kind == "outcome"
+    }:
+        raise rejected()
+    steps = None
+    deadline = packet["expires_at"]
+    for oid in sorted(ids):
+        reported, expires = _check_support(
+            bridge, conn, policy, principal, brain_id, oid, now
+        )
+        if not reported or (steps is not None and steps != reported):
+            raise rejected()
+        steps = reported
+        deadline = min(deadline, expires)
+    reported_content = "Reported steps: " + " -> ".join(steps)
+    if time.time() >= deadline or selected["content"] != reported_content:
+        raise rejected()
+    return dict(
+        schema="wavemind.brain.signed-action-check.v1",
+        tenant_id=policy.tenant_id,
+        brain_id=brain_id,
+        receipt_id=receipt_id,
+        packet_id=packet["id"],
+        run_id=receipt["run_id"],
+        procedure_id=pid,
+        steps=steps,
+        outcome_ids=sorted(ids),
+        signer_id=policy.signer_id,
+        policy_sha256=policy.policy_sha256,
     )

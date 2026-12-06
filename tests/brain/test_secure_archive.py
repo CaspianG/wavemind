@@ -31,11 +31,18 @@ def paths(tmp_path):
     try:
         bid = service.create_brain(principal=owner, title="Recovery drill")["id"]
         preview = service.preview_import(
-            principal=owner, brain_id=bid,
-            files=[{"name": "drill.txt", "content": b"private recovery drill sentinel"}],
+            principal=owner,
+            brain_id=bid,
+            files=[
+                {"name": "drill.txt", "content": b"private recovery drill sentinel"}
+            ],
         )
-        service.commit_import(principal=owner, brain_id=bid, preview_id=preview["id"],
-                              accepted_ids=[preview["files"][0]["id"]])
+        service.commit_import(
+            principal=owner,
+            brain_id=bid,
+            preview_id=preview["id"],
+            accepted_ids=[preview["files"][0]["id"]],
+        )
     finally:
         service.close()
     key = tmp_path / "token"
@@ -47,15 +54,37 @@ def paths(tmp_path):
 
 def backup_args(paths, recipient=RECIPIENT):
     profile, token, bid, scratch, dest = paths
-    return ["backup", "--state-dir", str(profile), "--token-file", str(token),
-            "--brain-id", bid, "--scratch-dir", str(scratch), "--destination",
-            str(dest), "--recipient", recipient]
+    return [
+        "backup",
+        "--state-dir",
+        str(profile),
+        "--token-file",
+        str(token),
+        "--brain-id",
+        bid,
+        "--scratch-dir",
+        str(scratch),
+        "--destination",
+        str(dest),
+        "--recipient",
+        recipient,
+    ]
 
 
 def restore_args(paths, state, token, identity):
-    return ["restore", "--state-dir", str(state), "--token-file", str(token),
-            "--scratch-dir", str(paths[3]), "--archive", str(paths[4]),
-            "--identity", str(identity)]
+    return [
+        "restore",
+        "--state-dir",
+        str(state),
+        "--token-file",
+        str(token),
+        "--scratch-dir",
+        str(paths[3]),
+        "--archive",
+        str(paths[4]),
+        "--identity",
+        str(identity),
+    ]
 
 
 def init_target(tmp_path):
@@ -90,12 +119,19 @@ def test_refuses_non_native_recipient(paths, monkeypatch, recipient, capsys):
     assert not paths[4].exists() and not list(paths[3].iterdir())
 
 
-@pytest.mark.parametrize(("failure", "code"), [
-    ("age", "age_failed"), ("timeout", "age_timeout"),
-    ("existing", "destination_exists"), ("racing", "destination_exists"),
-    ("revoked", "snapshot_changed"),
-])
-def test_backup_does_not_publish_or_overwrite_on_failure(paths, monkeypatch, failure, code, capsys):
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        ("age", "age_failed"),
+        ("timeout", "age_timeout"),
+        ("existing", "destination_exists"),
+        ("racing", "destination_exists"),
+        ("revoked", "snapshot_changed"),
+    ],
+)
+def test_backup_does_not_publish_or_overwrite_on_failure(
+    paths, monkeypatch, failure, code, capsys
+):
     from wavemind.brain import secure_archive as secure
 
     profile, key, bid, scratch, dest = paths
@@ -124,8 +160,9 @@ def test_backup_does_not_publish_or_overwrite_on_failure(paths, monkeypatch, fai
             result = original(service, **kwargs)
             owner = kwargs["principal"]
             source = service.list_sources(principal=owner, brain_id=bid)[0]
-            service.change_source(principal=owner, brain_id=bid,
-                                  source_id=source["id"], action="revoke")
+            service.change_source(
+                principal=owner, brain_id=bid, source_id=source["id"], action="revoke"
+            )
             return result
 
         monkeypatch.setattr(BrainService, "backup_brain", backup_then_revoke)
@@ -139,7 +176,9 @@ def test_backup_does_not_publish_or_overwrite_on_failure(paths, monkeypatch, fai
     assert list(scratch.iterdir()) == []
 
 
-def test_age_partial_decryption_never_reaches_restore(paths, tmp_path, monkeypatch, capsys):
+def test_age_partial_decryption_never_reaches_restore(
+    paths, tmp_path, monkeypatch, capsys
+):
     from wavemind.brain import secure_archive as secure
 
     state, token, _ = init_target(tmp_path)
@@ -156,15 +195,47 @@ def test_age_partial_decryption_never_reaches_restore(paths, tmp_path, monkeypat
         return subprocess.CompletedProcess(argv, 1)
 
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(BrainService, "restore_brain",
-                        lambda *a, **k: pytest.fail("restored partial output"))
+    monkeypatch.setattr(
+        BrainService,
+        "restore_brain",
+        lambda *a, **k: pytest.fail("restored partial output"),
+    )
     assert secure.main(restore_args(paths, state, token, identity)) != 0
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "age_failed"
     assert not list(paths[3].iterdir())
 
 
+def test_child_receives_entire_ciphertext_after_header_check(
+    paths, tmp_path, monkeypatch, capsys
+):
+    """A child inherits the kernel file offset, not Python's buffered position."""
+    from wavemind.brain import secure_archive as secure
+
+    state, token, _ = init_target(tmp_path)
+    identity = tmp_path / "synthetic-identity"
+    identity.touch()
+    paths[4].write_bytes(HEADER + b"T" * 8192)
+    launch = secure._age
+
+    def child(argv, source, output, scratch):
+        program = (
+            "import sys; "
+            f"assert sys.stdin.buffer.read() == {HEADER!r} + b'T' * 8192; "
+            "sys.stdout.buffer.write(b'not a Brain archive')"
+        )
+        launch([sys.executable, "-I", "-B", "-c", program], source, output, scratch)
+
+    monkeypatch.setattr(secure, "_find_age", lambda: "age")
+    monkeypatch.setattr(secure, "_age", child)
+    assert secure.main(restore_args(paths, state, token, identity)) != 0
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "invalid_archive"
+    assert not list(paths[3].iterdir())
+
+
 @pytest.mark.parametrize("current_history", [False, True])
-def test_authoritative_recovery_with_transport_stub(paths, tmp_path, monkeypatch, capsys, current_history):
+def test_authoritative_recovery_with_transport_stub(
+    paths, tmp_path, monkeypatch, capsys, current_history
+):
     """Keep the real snapshot in memory; this stub does not test encryption."""
     from wavemind.brain import secure_archive as secure
 
@@ -193,8 +264,12 @@ def test_authoritative_recovery_with_transport_stub(paths, tmp_path, monkeypatch
         with closing(BrainAuth(profile)) as auth:
             original_owner = auth.authenticate(token.read_text())
         with closing(BrainService(profile)) as service:
-            service.set_member(principal=original_owner, brain_id=bid,
-                               identity=owner.identity, role="owner")
+            service.set_member(
+                principal=original_owner,
+                brain_id=bid,
+                identity=owner.identity,
+                role="owner",
+            )
     args = restore_args(paths, state, recovery_token, identity)
     if current_history:
         args.extend(("--current-state-dir", str(profile)))
@@ -203,16 +278,23 @@ def test_authoritative_recovery_with_transport_stub(paths, tmp_path, monkeypatch
     assert result["current_history_verified"] is current_history
     with closing(BrainService(state)) as service:
         sources = service.list_managed_sources(principal=owner, brain_id=bid)["sources"]
-        assert [s["status"] for s in sources] == ["active" if current_history else "quarantined"]
+        assert [s["status"] for s in sources] == [
+            "active" if current_history else "quarantined"
+        ]
     assert secure.main(args) != 0
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "target_not_empty"
     assert not list(scratch.iterdir())
 
 
-@pytest.mark.parametrize(("failure", "code"), [
-    ("not_initialized", "bootstrap_required"), ("bad_token", "unauthenticated"),
-    ("missing_scratch", "unsafe_scratch"), ("profile_destination", "invalid_path"),
-])
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        ("not_initialized", "bootstrap_required"),
+        ("bad_token", "unauthenticated"),
+        ("missing_scratch", "unsafe_scratch"),
+        ("profile_destination", "invalid_path"),
+    ],
+)
 def test_local_preconditions(paths, tmp_path, monkeypatch, failure, code, capsys):
     from wavemind.brain import secure_archive as secure
 
@@ -252,7 +334,9 @@ def test_real_age_portable_recovery(paths, tmp_path, identity_directory):
 
     def fresh(name):
         identity = identity_directory / name
-        execute([keygen, "-o", str(identity)]).check_returncode()
+        help_result = execute([keygen, "--help"])
+        key_type = ["-pq=false"] if b"-pq=false" in help_result.stdout + help_result.stderr else []
+        execute([keygen, *key_type, "-o", str(identity)]).check_returncode()
         public = execute([keygen, "-y", str(identity)])
         public.check_returncode()
         return identity, public.stdout.decode("ascii").strip()
@@ -260,20 +344,31 @@ def test_real_age_portable_recovery(paths, tmp_path, identity_directory):
     first, public = fresh("first identity")
     second, recovery_public = fresh("recovery & identity")
     wrong, _ = fresh("wrong identity")
-    assert cli(*backup_args(paths, public), "--recipient", recovery_public).returncode == 0
+    assert (
+        cli(*backup_args(paths, public), "--recipient", recovery_public).returncode == 0
+    )
     ciphertext = paths[4].read_bytes()
-    assert ciphertext.startswith(HEADER) and b"private recovery drill sentinel" not in ciphertext
+    assert (
+        ciphertext.startswith(HEADER)
+        and b"private recovery drill sentinel" not in ciphertext
+    )
     assert cli(*backup_args(paths, public)).returncode != 0
     assert paths[4].read_bytes() == ciphertext
     # Independent age reader: the payload is the standard Brain ZIP.
     decoded = execute([age, "-d", "-i", str(first), str(paths[4])])
     decoded.check_returncode()
-    assert decoded.stdout.startswith(b"PK") and b"private recovery drill sentinel" in decoded.stdout
+    assert (
+        decoded.stdout.startswith(b"PK")
+        and b"private recovery drill sentinel" in decoded.stdout
+    )
 
     state, token, owner = init_target(tmp_path)
     restore = restore_args(paths, state, token, second)
-    for data, ident in [(ciphertext, wrong), (ciphertext[:-1], second),
-                        (ciphertext[:-1] + bytes([ciphertext[-1] ^ 1]), second)]:
+    for data, ident in [
+        (ciphertext, wrong),
+        (ciphertext[:-1], second),
+        (ciphertext[:-1] + bytes([ciphertext[-1] ^ 1]), second),
+    ]:
         paths[4].write_bytes(data)
         assert cli(*restore_args(paths, state, token, ident)).returncode != 0
         assert not list(paths[3].iterdir())
@@ -286,10 +381,13 @@ def test_real_age_portable_recovery(paths, tmp_path, identity_directory):
     service = BrainService(state)
     try:
         assert not service.list_sources(principal=owner, brain_id=paths[2])
-        sources = service.list_managed_sources(principal=owner, brain_id=paths[2])["sources"]
+        sources = service.list_managed_sources(principal=owner, brain_id=paths[2])[
+            "sources"
+        ]
         assert [s["status"] for s in sources] == ["quarantined"]
-        detail = service.review_restored_source(principal=owner, brain_id=paths[2],
-                                                source_id=sources[0]["id"])
+        detail = service.review_restored_source(
+            principal=owner, brain_id=paths[2], source_id=sources[0]["id"]
+        )
         assert detail["citations"][0]["text"] == "private recovery drill sentinel"
     finally:
         service.close()

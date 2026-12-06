@@ -254,6 +254,18 @@ class BrainService:
             procedure_id=procedure_id,
         )
 
+    def authorize_signed_handoff_action(
+        self, *, principal, brain_id, receipt_id, expected_run_id, expected_procedure_id
+    ):
+        """Final, non-transferable decision for an executor requiring signed steps."""
+        return self.experience.authorize_signed_handoff_action(
+            principal=principal,
+            brain_id=brain_id,
+            receipt_id=receipt_id,
+            expected_run_id=expected_run_id,
+            expected_procedure_id=expected_procedure_id,
+        )
+
     def begin_action(
         self,
         *,

@@ -5,8 +5,8 @@ particular policy, and that its result was **pass or fail**. Brain authenticates
 statement with Ed25519 and admits it to the normal outcome pipeline. It does not
 execute the check, prove that the report is true, or certify an organization's security.
 
-**Verification-only, not mandatory enforcement.** Configuring a key enables this
-one submission method. It does not disable the operator API, ordinary verifier
+**Scoped consumption, not mandatory global enforcement.** Configuring a key enables
+signed submission and a local executor check. It does not disable the operator API, ordinary verifier
 callbacks, or historical unsigned outcomes, and it does not make the normal
 experience pipeline signed-only. Do not use a generic `verified` status or an
 eligible procedure as evidence that a signature was required. A pilot requiring
@@ -115,7 +115,8 @@ applications requiring a signature must explicitly select the signed mode.
 Authorized history includes the canonicalizable envelope, detached signature hex,
 acceptance time and public-key fingerprint. Keep historical public keys and
 policy artifacts externally for audit. Envelope expiry is a submission deadline,
-not a continuing authorization. The current row status, live source rights,
+not a continuing authorization; the strict dispatch check below also requires
+unexpired proofs at use. The current row status, live source rights,
 governing basis, integration and procedure eligibility remain separate checks.
 
 To rotate trust, quiesce submissions, configure the replacement policy/key on
@@ -124,3 +125,51 @@ Removing a key from service prevents new admissions; it does not retroactively
 revoke previously accepted history. Review affected outcomes and dependencies
 separately after a compromise. No key distribution, HSM, external runner deployment,
 global replay service or automatic historical re-evaluation is provided.
+
+## Critical action dispatch
+
+The trusted application, not the agent, selects which actions are critical. For
+those actions, finish ordinary handoff preparation and obtain a procedure-bound
+receipt with `begin_handoff_action`. **That receipt is not signed approval.**
+At the last dispatch boundary, authenticate the caller and require:
+
+```python
+decision = service.authorize_signed_handoff_action(
+    principal=authenticated_principal, brain_id=brain_id, receipt_id=receipt["id"],
+    expected_run_id=job.run_id, expected_procedure_id=job.procedure_id,
+)
+# Expected IDs come from the executor's job, not from caller-supplied receipt data.
+# Only after success: apply application constraints and use decision["steps"].
+```
+
+An exception means **do not dispatch**. Never fall back to the generic receipt,
+another execution endpoint, a cached decision, a context label or an owner's
+attestation. The result is a point-in-time local check, not a transferable token,
+an exactly-once dispatch, or a signature authorizing a new external action.
+The executor must retain its own access controls, side-effect idempotency and
+revocation handling. Brain does not call the executor.
+
+The check uses one Brain database snapshot. It validates the actor's current
+grants, receipt, current-revision packet and handoff anchor; matches the selected
+procedure against the live compiler; and checks the **entire** linked support
+set against packet provenance. For each outcome it rebuilds the subject from
+authoritative records and authorized active citations, verifies the detached
+signature under the current pin, checks replay reservations and the submitting
+verifier's current rights, and compares the exact ordered steps. The return
+contains those signed report steps, not arbitrary context or model output.
+
+This conservative path accepts only one selected procedure with 3 to 64 direct,
+completed, independently admitted signed successes. Mixed manual/callback,
+failed, nested experience-derived, incomplete, revoked or ambiguous lineage
+is not partially filtered into a signed procedure. All proofs must still be
+within their signed lifetimes at dispatch: the earliest expiry blocks the whole
+procedure. Historical audit remains available; this is not indefinite reuse.
+
+Trust pins are **not persisted or restored**. After restart or restore the check
+denies until the host supplies trust again. Restore also requires a fresh packet
+and receipt and current grants; it never upgrades unsigned history. Local tests
+cover supported backup/restore with current history, not rollback resistance:
+the host must protect its clock, trust configuration, database and archive
+integrity. There is no immutable per-Brain flag, schema migration or global
+signed-only write policy. A deployment that can skip this executor call does
+not enforce signed-only actions.

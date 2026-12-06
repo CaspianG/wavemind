@@ -23,7 +23,13 @@ jobs:
       - name: Install required test and isolated browser tooling
         shell: bash
         run: |
-          python -m pip install -e ".[dev,providers]"
+          python -m pip install -e ".[dev,providers,signed-outcomes]"
+          curl --fail --location --silent --show-error https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o "$RUNNER_TEMP/age.tar.gz"
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $RUNNER_TEMP/age.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/brain-age"
+          tar -xzf "$RUNNER_TEMP/age.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/brain-age" age/age age/age-keygen
+          "$RUNNER_TEMP/brain-age/age" --version
+          echo "$RUNNER_TEMP/brain-age" >> "$GITHUB_PATH"
           npm install --prefix "$RUNNER_TEMP/brain-browser" --no-audit --no-fund playwright@1.62.1
           "$RUNNER_TEMP/brain-browser/node_modules/.bin/playwright" install --with-deps chromium
           echo "BRAIN_UI_NODE=$(command -v node)" >> "$GITHUB_ENV"
