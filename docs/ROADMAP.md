@@ -15,13 +15,6 @@ Synthetic D1 scenarios cannot satisfy these stages. Windows SDK tools have been
 located, but no publisher certificate, signed artifact or clean-install evidence
 has been established. [Current limits and reproduction](brain/limitations.md).
 
-The [EP-1 evidence ledger](brain/effect-program/ledger.md) tracks ten separate
-questions, including whether verified work transfers to a successor model.
-The [local development comparison](brain/effect-evaluation.md) can be run
-without a cloud account. The [full study design](brain/effect-program/protocol.md)
-requires independent cases, blinded evaluation and explicit spend approval;
-development scores do not establish field efficacy.
-
 WaveMind is a local-first verified-experience layer for agents that repeat
 consequential work. SQLite and optional service indexes provide durable memory;
 the product focus is the governed lifecycle from trace and independent

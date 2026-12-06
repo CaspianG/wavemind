@@ -167,7 +167,7 @@ pre-period anchor workflow; reset restores a clean database each checkpoint.
 Both receive the same authority correction as growing. A second tenant with the
 same workflow and a new workflow in the trained tenant are untrained controls.
 
-**Observed on one run with the command above: no-go.** Across seven event
+**First run (before the fixture correction): no-go.** Across seven event
 checkpoints there were 56 distinct probe orders and 168 arm observations.
 Three wrong histories alone produced no usable target procedure. Growing
 solved 0/2 fresh target orders after one valid old-rule example, then 2/2
@@ -176,11 +176,31 @@ old-rule attempts, 0/2 after one valid replacement, and 2/2 after three.
 Frozen and reset never solved the target. Neither untrained scope retrieved
 a procedure. The shared anchor remained usable in growing and frozen, not reset.
 
-The **saved target handoff reference still resumed** immediately after the
-approved supersession and outbox drain, before the rejected old-rule retries.
+The **saved target handoff reference still resumed** immediately after review
+of the proposed supersession and outbox drain, before the rejected old-rule retries.
 Fresh retrieval later withheld the old procedure. These are distinct checks:
 later abstention does not establish immediate revocation. The strict integration
-test reports this failed revocation gate even when all fresh-task checks pass.
+test reported this failed revocation gate even though all fresh-task checks passed.
 No subsequent action using that reference was attempted. This observation is
 not a root-cause diagnosis, a calendar-time learning curve, field evidence,
 or a measurement of language-model performance.
+
+**Diagnosis.** A trace of the original fixture showed the same procedure ID,
+anchor outcome and `Reported steps: round_down` on resume. A fresh packet also
+showed `dispatch-standard-1` at that instant. Revision 2 had review decision
+`approved`, record status `proposed`, and reason `needs_effective_time`: the
+fixture had supplied neither an effective start nor an event time. The old
+reference did not follow a replacement or return a stale cached procedure;
+revision 1 was still the live governing claim. The first run's later abstentions
+therefore cannot be attributed to supersession.
+
+**Post-fix retest (same seed and 168 arm observations): go.** All three stores
+received the same explicit cutover instant. The probe now checks that revision
+2 is active **and visible to the reader** before any replacement training.
+The old reference returned `not_found` immediately. Growing solved 0/2 fresh
+target cases with zero and one valid replacement, then 2/2 with three; the
+untrained controls still retrieved nothing. A separate two-connection test
+confirmed that a pre-cutover resumed packet was stale for beginning an action,
+and that after reopening only the new `round_up` reference, with a different
+procedure ID and anchor, could resume. The fix is to the simulation setup,
+not Brain's effective-time or authorization rules.
