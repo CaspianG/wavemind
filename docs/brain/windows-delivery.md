@@ -52,9 +52,13 @@ The builder hashes private copies of only the enumerated inputs, checks wheel
 metadata, runtime markers, Python and wheel compatibility, transitive extras,
 and missing or surplus packages. Direct URL dependencies are rejected. pip
 installs only the listed local wheels with no resolver, index, sdists, or cache;
-the builder first validates the closure separately. The packaged interpreter
-imports the Brain CLI and exercises argument parsing without opening a profile
-or a socket. MakeAppx validates the package; existing output is never replaced.
+the builder first validates the closure separately. Before MakeAppx runs, the
+isolated embedded interpreter must import the bundled WaveMind, start the
+Brain-only application's lifespan against a disposable synthetic profile, and
+return the owner HTML, stylesheet, and all three JavaScript modules through
+in-process HTTP requests. It opens no HTTP listener and uses no real profile.
+This tests packaged resources, not browser rendering or an installed MSIX.
+MakeAppx validates the package; existing output is never replaced.
 This is a repeatable input/command recipe, **not** a bit-identical-build claim:
 compiler/ZIP metadata and subsequent signing/timestamps can vary.
 
@@ -127,7 +131,14 @@ stay there, outside package-managed or redirected AppData. `serve` uses only
 the existing loopback service on 127.0.0.1; installation starts no service,
 listener, startup task, update job, or firewall rule. Local data remains
 plaintext. Choose `doctor` to inspect an initialized profile. Do not expose or
-print its key. The launcher never chooses a default profile.
+print its key. The launcher never chooses a default profile. Before `serve`
+or `doctor`, it checks for a nonempty key, initialized auth store, and main
+Brain database without opening them for writing. The experience database is
+lazy: its absence is normal before materialization, but not when the main
+store references materialized experience or orphan sidecars remain. If the
+preflight finds a partial or ambiguous profile, it stops without creating
+replacement files. Close writers and inspect a separate recovery copy; this
+check is not a full integrity test.
 
 **RecoveryCopyVerified is an operator attestation, not a backup command.**
 Before changing binaries, stop writers; preserve the protected profile and key
@@ -143,8 +154,12 @@ profile argument, replace a database, roll back revocations, or delete user data
 
 - Lightweight checks: `python -B -m unittest discover -s deploy/windows-brain -v`
   and `powershell -NoProfile -File deploy/windows-brain/Test-Transitions.ps1`.
-  The SDK test compiles the small launcher and packs an inert fixture; it does
-  not bundle CPython, sign, register, start a service, or use an actual profile.
+  Set `$env:WM_REQUIRE_WINDOWS_SDK = '1'` on the Windows release-check runner:
+  missing x64 MakeAppx, the .NET Framework compiler, or Windows PowerShell then
+  fails the fixture instead of skipping it. The SDK test compiles the launcher
+  and packs an inert fixture. The app smoke also runs with the test interpreter
+  against a disposable profile. Neither is a full embedded-runtime build,
+  signing run, installed-package test, or live user-profile check.
 - Outstanding: build from real approved artifacts on a clean offline host, sign
   and verify with the production trust chain, exercise failure for a tampered
   package and wrong trusted signer, then install on a clean standard-user VM

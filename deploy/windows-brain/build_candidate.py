@@ -324,12 +324,12 @@ def build(args):
                 str(runtime / "python.exe"),
                 "-I",
                 "-B",
-                "-c",
-                "import platform; from wavemind.brain.cli import main; "
-                f"assert platform.python_version() == {lock['python']!r}; main(['--help'])",
+                str(HERE / "smoke_app.py"),
+                lock["python"],
             ],
-            cwd=runtime,
+            cwd=root,
             check=True,
+            timeout=90,
         )
         layout(stage, lock, raw)
         subprocess.run(

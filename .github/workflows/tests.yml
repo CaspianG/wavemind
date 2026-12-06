@@ -95,6 +95,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install .
 
+      - name: Check offline MSIX candidate and release refusal
+        if: matrix.python-version == '3.13'
+        env:
+          WM_REQUIRE_WINDOWS_SDK: "1"
+        shell: pwsh
+        run: |
+          python deploy/windows-brain/test_delivery.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./deploy/windows-brain/Test-Transitions.ps1
+
       - name: Run installed CLI smoke outside the checkout
         shell: pwsh
         run: |

@@ -3,8 +3,73 @@
 import ctypes
 import os
 import re
+import sqlite3
 import stat
+from contextlib import closing
 from pathlib import Path
+
+
+def _existing_profile(state, owner):
+    main = state / "brain.sqlite3"
+    auth = state / "brain-auth.sqlite3"
+    experience = state / "brain-experience.sqlite3"
+    incomplete = (
+        "Incomplete Brain profile. Stop writers and inspect or recover a separate copy."
+    )
+    for db in (main, auth, experience):
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            part = db.with_name(db.name + suffix)
+            try:
+                st = part.lstat()
+            except FileNotFoundError:
+                continue
+            if (
+                st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not stat.S_ISREG(st.st_mode)
+            ):
+                raise ValueError(incomplete)
+            # Immutable reads do not replay a journal. Never grade an ambiguous
+            # main/auth snapshot, or treat an orphan sidecar as a lazy store.
+            if suffix and (
+                not db.is_file()
+                or (db != experience and suffix != "-shm" and st.st_size)
+            ):
+                raise ValueError(incomplete)
+    if (
+        not owner.is_file()
+        or not owner.stat().st_size
+        or not main.is_file()
+        or not auth.is_file()
+    ):
+        raise ValueError(incomplete)
+
+    def inspect(db):
+        return closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True))
+
+    try:
+        with inspect(auth) as conn:
+            if not conn.execute("SELECT 1 FROM bootstrap WHERE singleton=1").fetchone():
+                raise ValueError(incomplete)
+        with inspect(main) as conn:
+            conn.execute("SELECT 1 FROM brains LIMIT 1")
+            has_links = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='brain_experience_links'"
+            ).fetchone()
+            if (
+                has_links
+                and not experience.exists()
+                and conn.execute(
+                    "SELECT 1 FROM brain_experience_links WHERE experience_id<>'' LIMIT 1"
+                ).fetchone()
+            ):
+                raise ValueError(incomplete)
+    except sqlite3.Error as error:
+        raise ValueError(incomplete) from error
+    if experience.exists():
+        # This store uses WAL; check its header without opening it in SQLite.
+        with experience.open("rb") as f:
+            if f.read(16) != b"SQLite format 3\x00":
+                raise ValueError(incomplete)
 
 
 def command(mode, root, forbidden):
@@ -39,12 +104,7 @@ def command(mode, root, forbidden):
         if not root.is_dir() or any(root.iterdir()):
             raise ValueError("Create and select a dedicated EMPTY directory first.")
         return ["init", "--state-dir", str(state), "--owner-key-file", str(owner)]
-    if (
-        not state.is_dir()
-        or not (state / "brain-auth.sqlite3").is_file()
-        or not owner.is_file()
-    ):
-        raise ValueError("No initialized profile and owner key at this location.")
+    _existing_profile(state, owner)
     args = [mode, "--state-dir", str(state), "--token-file", str(owner)]
     return args + (["--host", "127.0.0.1"] if mode == "serve" else [])
 

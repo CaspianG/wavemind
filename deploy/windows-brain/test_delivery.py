@@ -1,19 +1,32 @@
-"""Small synthetic fixtures; never sign, install, start Brain or open a real profile."""
+"""Synthetic, in-process fixtures; never sign, install, bind, or open a real profile."""
 
 import hashlib
 import json
 import os
 import platform
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import build_candidate as build
 import launch
+
+
+def sdk_tools(packers, compiler, powershell):
+    if packers and compiler.is_file() and powershell:
+        return packers[-1], compiler, powershell
+    reason = (
+        "Windows x64 MakeAppx, .NET Framework compiler, and Windows PowerShell required"
+    )
+    if os.environ.get("WM_REQUIRE_WINDOWS_SDK") == "1":
+        raise RuntimeError("WM_REQUIRE_WINDOWS_SDK=1: " + reason)
+    raise unittest.SkipTest(reason)
 
 
 class DeliveryTests(unittest.TestCase):
@@ -111,14 +124,90 @@ class DeliveryTests(unittest.TestCase):
             launch.command("init", str(data), [self.root])
         with self.assertRaises(ValueError):
             launch.command("serve", str(data), [])
-        (data / "owner.key").write_text("synthetic")
-        (data / "state").mkdir()
-        (data / "state" / "brain-auth.sqlite3").touch()
+        from wavemind.brain.auth import BrainAuth
+        from wavemind.brain.service import BrainService
+
+        state = data / "state"
+        auth = BrainAuth(state)
+        try:
+            (data / "owner.key").write_text(auth.bootstrap_owner())
+            BrainService(state, bootstrap_owner=auth.owner_identity).close()
+        finally:
+            auth.close()
+        self.assertFalse((state / "brain-experience.sqlite3").exists())
         with self.assertRaisesRegex(ValueError, "EMPTY"):
             launch.command("init", str(data), [])
         args = launch.command("serve", str(data), [])
         self.assertEqual(args[-2:], ["--host", "127.0.0.1"])
-        self.assertEqual((data / "owner.key").read_text(), "synthetic")
+
+        def contents():
+            return {
+                p.relative_to(data): p.read_bytes()
+                for p in data.rglob("*")
+                if p.is_file()
+            }
+
+        def check_refusal():
+            before = contents()
+            for mode in ("serve", "doctor"):
+                with self.assertRaisesRegex(ValueError, "Incomplete"):
+                    launch.command(mode, str(data), [])
+            self.assertEqual(contents(), before)
+
+        for member in (
+            data / "owner.key",
+            state / "brain.sqlite3",
+            state / "brain-auth.sqlite3",
+        ):
+            with self.subTest(member=member.name):
+                held = self.root / "held"
+                member.rename(held)
+                try:
+                    check_refusal()
+                    member.touch()
+                    check_refusal()
+                    member.unlink()
+                finally:
+                    held.rename(member)
+        with sqlite3.connect(state / "brain.sqlite3") as db:
+            db.execute("INSERT INTO brain_experience_links VALUES ('b','o','n','e',0)")
+        db.close()
+        check_refusal()
+
+    def test_candidate_smoke_serves_shipped_ui_without_a_listener(self):
+        from smoke_app import smoke
+
+        with patch(
+            "uvicorn.run", side_effect=AssertionError("unexpected server startup")
+        ):
+            paths = smoke(self.root)
+        self.assertEqual(
+            set(paths),
+            {
+                "/brain",
+                "/brain/ui/app.js",
+                "/brain/ui/ui.js",
+                "/brain/ui/panels.js",
+                "/brain/ui/style.css",
+            },
+        )
+        self.assertEqual(list(self.root.iterdir()), [])
+        with patch("wavemind.brain.http.files", return_value=self.root):
+            with self.assertRaises((FileNotFoundError, RuntimeError)):
+                smoke(self.root)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_strict_sdk_mode_rejects_missing_tools(self):
+        with patch.dict(os.environ, {"WM_REQUIRE_WINDOWS_SDK": "1"}):
+            for sdk, compiler in (
+                ([], Path(__file__)),
+                ([Path(__file__)], self.root / "missing.exe"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "WM_REQUIRE_WINDOWS_SDK"):
+                    sdk_tools(sdk, compiler, "powershell")
+        with patch.dict(os.environ, {"WM_REQUIRE_WINDOWS_SDK": "0"}):
+            with self.assertRaises(unittest.SkipTest):
+                sdk_tools([], self.root / "missing.exe", None)
 
     def test_layout_has_only_manual_full_trust_launch(self):
         build.layout(self.root, self.lock, b"approved-test")
@@ -141,16 +230,14 @@ class DeliveryTests(unittest.TestCase):
                 .startswith(b"\x89PNG")
             )
 
-    @unittest.skipUnless(os.name == "nt", "Windows SDK synthetic packaging")
     def test_sdk_packs_tiny_fixture_and_release_rejects_unsigned_bytes(self):
-        sdk = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/bin"
-        tools = sorted(sdk.glob("*/x64/makeappx.exe"))
+        sdk = Path(os.environ.get("ProgramFiles(x86)", "")) / "Windows Kits/10/bin"
+        tools = sorted(sdk.glob("*/x64/makeappx.exe")) if os.name == "nt" else []
         csc = (
-            Path(os.environ["SystemRoot"])
+            Path(os.environ.get("SystemRoot", ""))
             / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
         )
-        if not tools or not csc.is_file() or not shutil.which("powershell"):
-            self.skipTest("local Microsoft SDK/compiler/Windows PowerShell needed")
+        packer, csc, powershell = sdk_tools(tools, csc, shutil.which("powershell"))
         payload = self.root / "payload"
         payload.mkdir()
         self.wheel("wavemind", "1")
@@ -173,7 +260,7 @@ class DeliveryTests(unittest.TestCase):
         candidate = self.root / "inert.candidate.msix"
         run = subprocess.run(
             [
-                str(tools[-1]),
+                str(packer),
                 "pack",
                 "/no",
                 "/h",
@@ -191,7 +278,7 @@ class DeliveryTests(unittest.TestCase):
         )
         gate = subprocess.run(
             [
-                "powershell",
+                powershell,
                 "-NoProfile",
                 "-NonInteractive",
                 "-File",
