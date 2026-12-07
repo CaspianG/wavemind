@@ -146,7 +146,10 @@ What changed:
 Use Chroma's `get()` pagination to export documents and metadata, then insert
 the memory-shaped records into WaveMind.
 
-The repository includes a tested offline fixture:
+To try the offline demo, choose a fresh Chroma directory and a new destination
+database. The demo creates its own `agent_memory` collection. An existing
+collection with that name causes the demo to stop before migration. To migrate
+your own collection, use `migrate_collection` as shown below.
 
 ```sh
 pip install -e ".[bench]"

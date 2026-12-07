@@ -9,7 +9,7 @@ import pytest
 from wavemind import WaveMind
 
 
-pytest.importorskip("chromadb")
+chromadb = pytest.importorskip("chromadb")
 
 
 def load_example():
@@ -18,6 +18,23 @@ def load_example():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_demo_preserves_existing_source_collection(tmp_path):
+    module = load_example()
+    path = tmp_path / "source"
+    client = chromadb.PersistentClient(path=str(path))
+    source = client.create_collection(module.DEFAULT_COLLECTION)
+    source.add(ids=["m1"], documents=["original record"], embeddings=[[1.0, 0.0]])
+    destination = tmp_path / "destination.sqlite3"
+
+    with pytest.raises(chromadb.errors.ChromaError, match="(?i)already exists"):
+        module.run_demo(path, destination)
+
+    records = client.get_collection(module.DEFAULT_COLLECTION).get()
+    assert records["ids"] == ["m1"]
+    assert records["documents"] == ["original record"]
+    assert not destination.exists()
 
 
 def test_chroma_migration_fixture_preserves_memory_shape(tmp_path):
